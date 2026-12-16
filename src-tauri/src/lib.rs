@@ -273,12 +273,19 @@ pub fn run() {
         )
         .setup(move |app| {
             let handle = app.handle().clone();
-            let prefs_path = app.path().app_config_dir()?.join("prefs.json");
+            let config_dir = app.path().app_config_dir()?;
 
             #[cfg(feature = "fake-service")]
             let (endpoint, fake) = endpoint();
             #[cfg(not(feature = "fake-service"))]
             let endpoint = ServiceEndpoint::mullvad();
+
+            // The fake service keeps its own preferences: its saved "old settings" must never be
+            // put back on the real Mullvad service.
+            #[cfg(feature = "fake-service")]
+            let prefs_path = config_dir.join(if fake.is_some() { "prefs-fake.json" } else { "prefs.json" });
+            #[cfg(not(feature = "fake-service"))]
+            let prefs_path = config_dir.join("prefs.json");
 
             let events = handle.clone();
             let hub = Hub::new(endpoint, Some(prefs_path), move |event| {

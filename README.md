@@ -2,52 +2,95 @@
 
 **Unofficial. Not affiliated with or endorsed by Mullvad VPN AB.**
 
-> **Experimental.** Globe Pilot is a hobby project. If your safety depends on your VPN, use the
-> official [Mullvad VPN](https://mullvad.net) app instead.
+Pick your Mullvad VPN server on a 3D globe, and switch between Gaming, Browsing and Ghost setups
+with one click. For Windows.
 
-*Screenshot goes here.*
-<!-- Placeholder: add a screenshot, e.g. docs/screenshot.png, and show it with
-     ![Globe Pilot](docs/screenshot.png) -->
+> **⚠ Experimental, and fully vibe coded.** Globe Pilot was built entirely by an AI (Claude) from
+> plain-language requests. The person who made it described what they wanted and tried it out, but
+> didn't write or review the code line by line. It has automated tests and was tried on one PC,
+> but expect rough edges. **If your safety depends on your VPN, use the official
+> [Mullvad VPN](https://mullvad.net) app instead.**
 
+![Globe Pilot: the globe with Mullvad's server cities, the connection panel and the modes, here with streamer mode on](docs/screenshot.png)
 
 ## What it does
 
-Globe Pilot is a small Windows window for the **Mullvad VPN app that is already installed** on your
-PC. You pick servers on a 3D globe and switch between three modes that change several Mullvad
-settings at once.
+[Mullvad VPN](https://mullvad.net) is a VPN service with its own Windows app. **Globe Pilot is an
+add-on for that app**: a separate, small window that works like a remote control for the Mullvad
+VPN you already have.
 
-It is **not a VPN** and not a copy of Mullvad's app. It only controls the Mullvad service that the
-official app installed. The official app keeps working next to it, and both show the same
-settings.
+- **Mullvad still does the actual VPN work** (encryption, servers, the kill switch). Globe Pilot
+  only tells Mullvad what to do. It is not a VPN itself, and you still need a Mullvad account.
+- **Pick a server on a 3D globe.** Every dot is a city with Mullvad servers. Click one and press
+  **Connect here**. A number on a dot means several cities close together; click it to zoom in.
+- **Three ready-made setups ("modes")**, each changing several Mullvad settings at once:
+  - **Gaming:** your chosen games skip the VPN for the lowest ping; everything else stays
+    protected.
+  - **Browsing:** everything goes through the VPN, with ads, trackers and malware blocked.
+  - **Ghost:** maximum privacy: two servers in different countries, DAITA, and Lockdown mode.
+- **Restore my old settings** puts Mullvad back the way you had it before you first used a mode.
+- **Streamer mode** (switch, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F8</kbd>) hides your IP,
+  location, server names, flags, device name and account number, so you can show your screen
+  safely. Your IP is hidden even without it; click a hidden value to see it for a few seconds.
+- **Tray icon** showing whether you're connected. Closing the window keeps Globe Pilot in the tray
+  (near the clock); right-click the icon to quit. Quitting leaves the VPN as it is.
 
-- A 3D globe with Mullvad's server cities: drag to spin, scroll to zoom, search, keyboard
-  control, city cards, and country flags.
-- Connect and disconnect, with the current server, its flag and your IP (hidden until you click).
-- Three modes: **Gaming**, **Browsing** and **Ghost**, plus **Restore my old settings**.
-- **Streamer mode** (switch or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F8</kbd>) hides your IP,
-  location, server names, flags, device name and account number in the window, the tray and
-  notifications. Click a hidden value to see it for a few seconds.
-- A tray icon showing the connection. Closing the window keeps Globe Pilot in the tray.
-- No tracking, no accounts, no ads, and no network requests of its own. It only talks to the
-  Mullvad service on this PC, through Mullvad's own named pipe. Before sending anything, it checks
-  that the pipe is owned by SYSTEM or the Administrators group.
+Globe Pilot only changes Mullvad's settings when you click something. The official Mullvad app
+keeps working next to it, and both show the same settings. Globe Pilot has no tracking, no
+accounts and no ads, and makes no internet connections of its own: it only talks to the Mullvad
+app on your PC (and first checks that it's really Mullvad's, owned by Windows' administrators).
 
-## Install
+## Set it up (about 5 minutes)
 
-1. Install and log in to the official [Mullvad VPN](https://mullvad.net) app first.
-2. Download `GlobePilot_1.0.0_x64-setup.exe` from the Releases page. If you want, compare its
-   checksum with the `.sha256` file next to it:
-   ```powershell
-   Get-FileHash .\GlobePilot_1.0.0_x64-setup.exe -Algorithm SHA256
-   ```
-3. Run it. It installs for your Windows user only and doesn't need administrator rights.
-   - **Windows may warn about an unknown publisher** (“Windows protected your PC”), because the
-     installer isn't code-signed. Choose **More info → Run anyway** if you trust the download.
-4. Open **Globe Pilot** from the Start menu.
+**1. Get Mullvad VPN.** Download it from [mullvad.net/download](https://mullvad.net/download),
+install it, open it and log in with your Mullvad account number. Press **Connect** once to check it
+works. (Already have it? Skip this step.)
 
-To remove it: **Settings → Apps → Installed apps → Globe Pilot → Uninstall**. The uninstaller
-removes the app. Your Mullvad settings stay as they are, so undo Ghost first if you used it (see
-below).
+**2. Download Globe Pilot.** Open the
+[latest release](https://github.com/ujkljkjkjkj/globe-pilot/releases/latest) and click
+**`GlobePilot_1.0.0_x64-setup.exe`** under **Assets**.
+
+**3. Install it.** Double-click the downloaded file.
+- If Windows says **“Windows protected your PC”**, click **More info**, then **Run anyway**. This
+  appears because the installer isn't signed with a paid certificate, not because something was
+  found in it.
+- Click **Next** and **Install**, then **Finish**. No administrator password needed.
+
+**4. Use it.** Open **Globe Pilot** from the Start menu or the desktop shortcut. Click a city dot
+on the globe and press **Connect here**. That's it.
+
+If Globe Pilot says Mullvad isn't installed or its service isn't running, open the Mullvad VPN app
+once (or restart your PC); Globe Pilot connects to it by itself.
+
+<details>
+<summary>Optional: check the download</summary>
+
+Next to the installer on the release page is a `.sha256` file. In PowerShell, in your Downloads
+folder:
+
+```powershell
+Get-FileHash .\GlobePilot_1.0.0_x64-setup.exe -Algorithm SHA256
+```
+
+The long number it shows should match the one in the `.sha256` file.
+</details>
+
+**To remove it:** if you used Ghost, first switch to **Browsing** or press **Restore my old
+settings** (see [How to undo Ghost](#how-to-undo-ghost)). Then **Settings → Apps → Installed apps →
+Globe Pilot → Uninstall**. Mullvad stays installed and keeps your settings.
+
+## Using it
+
+- **Spin** the globe by dragging, **zoom** with the mouse wheel, or use the arrow keys and
+  <kbd>+</kbd> <kbd>-</kbd>.
+- **Search** a country or city: press <kbd>/</kbd> or click the search box.
+- **Connect / Disconnect** from the panel on the left, or **Connect here** on a city's card.
+- **Modes:** click Gaming, Browsing or Ghost to read what it changes, then **Turn on …**.
+  - Gaming: add your games' `.exe` files in the Gaming panel. **Those games then use your real IP
+    address.**
+  - Ghost explains Lockdown mode before turning it on the first time.
+- **Streamer mode** is the switch at the bottom left. **Settings** has the option to hide the
+  window from screen capture.
 
 ## What each mode changes
 
