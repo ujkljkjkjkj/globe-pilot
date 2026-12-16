@@ -1,0 +1,71 @@
+[package]
+name = "globe-pilot"
+version = "1.0.0"
+description = "Unofficial globe window for the Mullvad VPN service installed on this PC"
+license = "GPL-3.0-or-later"
+edition = "2024"
+# Mullvad's crates at tag 2026.7-beta1 need this Rust version.
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+name = "globe_pilot_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "globe-pilot"
+path = "src/main.rs"
+
+[features]
+# A fake Mullvad service for tests and for trying the window without touching the real VPN.
+# Never enabled in the installer build.
+fake-service = ["dep:chrono", "dep:prost-types"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+futures = "0.3"
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+# Same versions as Mullvad's workspace at the pinned tag, so the channel types match.
+tonic = "0.14.6"
+tower = { version = "0.5.1", features = ["util"] }
+hyper-util = { version = "0.1.8", features = ["tokio"] }
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Services",
+] }
+
+# Mullvad's own client crate and the crates it needs, copied unchanged from mullvadvpn-app tag
+# 2026.7-beta1 by scripts/update-mullvad-crates.ps1 (see vendor/mullvad/VENDORED.md). A git
+# dependency doesn't work on Windows: Cargo checks out the whole repository, which has paths
+# longer than Windows allows.
+mullvad-management-interface = { path = "../vendor/mullvad/mullvad-management-interface" }
+mullvad-types = { path = "../vendor/mullvad/mullvad-types" }
+talpid-types = { path = "../vendor/mullvad/talpid-types" }
+
+# Only for the fake service.
+chrono = { version = "0.4.26", default-features = false, optional = true }
+prost-types = { version = "0.14.3", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "sync", "time", "test-util"] }
+chrono = { version = "0.4.26", default-features = false }
+prost-types = "0.14.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

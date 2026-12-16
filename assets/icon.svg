@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Globe Pilot's own icon: a globe with an orbit and a small paper plane. -->
+  <defs>
+    <radialGradient id="bg" cx="35%" cy="30%" r="85%">
+      <stop offset="0" stop-color="#1b3552"/>
+      <stop offset="1" stop-color="#070e16"/>
+    </radialGradient>
+    <radialGradient id="sea" cx="38%" cy="34%" r="75%">
+      <stop offset="0" stop-color="#2a6f9e"/>
+      <stop offset="1" stop-color="#0f2a44"/>
+    </radialGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#bg)"/>
+  <circle cx="500" cy="530" r="300" fill="url(#sea)"/>
+  <g fill="none" stroke="#61ccff" stroke-width="22" stroke-linecap="round" opacity="0.95">
+    <circle cx="500" cy="530" r="300"/>
+    <ellipse cx="500" cy="530" rx="130" ry="300"/>
+    <path d="M214 440 Q500 400 786 440"/>
+    <path d="M214 620 Q500 660 786 620"/>
+    <path d="M200 530 H800"/>
+  </g>
+  <path d="M160 330 C300 150 760 140 880 300" fill="none" stroke="#ffffff" stroke-width="18"
+        stroke-linecap="round" stroke-dasharray="2 46" opacity="0.85"/>
+  <g transform="translate(842 262) rotate(30)">
+    <path d="M-92 0 L96 -70 L40 92 L8 26 Z" fill="#ffffff"/>
+    <path d="M8 26 L96 -70 L22 70 Z" fill="#b7e6ff"/>
+  </g>
+</svg>

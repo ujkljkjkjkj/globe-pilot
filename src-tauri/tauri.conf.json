@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Globe Pilot",
+  "version": "1.0.0",
+  "identifier": "org.globepilot.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Globe Pilot",
+        "width": 1120,
+        "height": 740,
+        "minWidth": 780,
+        "minHeight": 540,
+        "center": true,
+        "backgroundColor": "#070e16"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+    },
+    "withGlobalTauri": false
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Globe Pilot contributors",
+    "copyright": "GPL-3.0-or-later. Unofficial; not affiliated with or endorsed by Mullvad VPN AB.",
+    "category": "Utility",
+    "shortDescription": "Unofficial globe window for the Mullvad VPN service on this PC",
+    "longDescription": "Globe Pilot lets you pick Mullvad VPN servers on a 3D globe and switch between Gaming, Browsing and Ghost modes. It controls the official Mullvad VPN service that is already installed; it is not a VPN itself.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

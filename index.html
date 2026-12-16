@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Globe Pilot</title>
+  </head>
+  <body>
+    <main id="app">
+      <div id="globe-host"></div>
+      <div class="sidebar">
+        <header class="brand">
+          <img src="/icon.png" alt="" width="28" height="28" />
+          <span class="brand-name">Globe Pilot</span>
+          <span class="tag" title="Unofficial. Not affiliated with or endorsed by Mullvad VPN AB.">Experimental · Unofficial</span>
+        </header>
+        <section id="status" class="panel" aria-label="Connection"></section>
+        <section id="modes" class="panel" aria-label="Modes"></section>
+        <footer id="footer"></footer>
+      </div>
+      <div id="search-host"></div>
+      <div id="banners" aria-live="polite"></div>
+      <div id="service" hidden></div>
+      <div id="toast" class="toast" role="alert" hidden></div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "globe-pilot",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Unofficial globe window for the Mullvad VPN service installed on this PC",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "gl-matrix": "3.4.4"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "flag-icons": "7.8.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

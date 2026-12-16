@@ -1,0 +1,211 @@
+﻿# Copied from mullvadvpn-app tag 2026.7-beta1 (commit f94a679bab3b36c377eb1cc27ac4fc121917312c) by scripts/update-mullvad-crates.ps1.
+# Changed: the workspace member list only lists the copied crates.
+[workspace]
+resolver = "2"
+members = [
+  "mullvad-management-interface",
+  "mullvad-types",
+  "mullvad-paths",
+  "mullvad-version",
+  "talpid-error",
+  "talpid-types",
+  "mullvad-types/intersection-derive"
+]
+# Default members dictate what is built when running `cargo build` in the root directory.
+# This is set to a minimal set of packages to speed up the build process and avoid building
+# crates which might not compile without additional input, such as the `windows-installer` crate.
+# To build or test everything, add `--workspace` to your cargo commands.
+
+[workspace.package]
+edition = "2024"
+# Must be less than or equal to `channel` in `rust-toolchain.toml`
+rust-version = "1.97.1"
+repository = "https://github.com/mullvad/mullvadvpn-app/"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+blake2 = "0.10.6"
+bytes = "1.11.1"
+chrono = { version = "0.4.26", default-features = false }
+clap = { version = "4.4.18", features = ["cargo", "derive"] }
+ctrlc = "3.5"
+dirs = "6.0.0"
+either = "1.15.0"
+futures = "0.3.15"
+gotatun = { version = "0.10.3", default-features = false, features = ["aws-lc-rs"] }
+hex = { version = "0.4" }
+hickory-proto = "0.26.1"
+hickory-resolver = { version = "0.26.1", default-features = false, features = ["tokio"] }
+hickory-server = { version = "0.26.1", features = ["resolver"] }
+hyper-util = { version = "0.1.8", features = [
+  "client",
+  "tokio",
+] }
+insta = { version = "1.42", features = ["yaml"] }
+ipnetwork = "0.21.1"
+itertools = "0.14"
+log = "0.4"
+mockito = "1.7.2"
+netlink-packet-core = "0.9.0"
+netlink-packet-route = "0.33.0"
+netlink-proto = "0.13.0"
+netlink-sys = "0.9.0"
+nix = "0.31.2"
+# TODO: if tauri publishes `nsis-plugin-api` to crates.io, remove vendored dependency.
+nsis-plugin-api = { path = "./mullvad-nsis/vendor/nsis-plugin-api" }
+once_cell = "1.16"
+pnet_packet = "0.35.0"
+proptest = "1.9"
+prost = "0.14.3"
+prost-types = "0.14.3"
+rand = "0.9.3"
+reqwest = { version = "0.12.23", default-features = false, features = [
+  "rustls-tls-webpki-roots-no-provider"
+] }
+rtnetlink = "0.23.0"
+# `prefer-post-quantum` is a rustls default that `default-features = false`
+# would otherwise drop. It puts X25519MLKEM768 first among the key exchange
+# groups, so every client that does not pin its own groups offers the hybrid
+# ahead of the classical ones and gets it wherever the server agrees.
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
+rustls-pki-types = "1.13.1"
+safelog = "0.8.2"
+serde = "1.0.204"
+serde_json = "1.0.122"
+sha2 = "0.10"
+shadowsocks = { version = "1.25.0", default-features = false, features = [
+  "aead-cipher",
+  "stream-cipher"
+] }
+shadowsocks-crypto = { version = "0.8.0", features = ["v1-stream"] }
+sigsum = "0.3.0"
+socket2 = "0.6.5"
+strum = { version = "0.27" }
+surge-ping = "0.8.4"
+system-configuration = "0.7.0"
+talpid-dbus = { path = "./talpid-dbus" }
+talpid-error = { path = "./talpid-error" }
+tempfile = "3.27.0"
+thiserror = "2.0"
+tipsy = "0.7.0"
+tokio = { version = "1.44" }
+tokio-util = "0.7"
+tonic = "0.14.6"
+tonic-prost = "0.14.6"
+tonic-prost-build = { version = "0.14.6", default-features = false }
+tower = { version = "0.5.1", features = ["util"] }
+tracing = "0.1.44"
+tracing-appender = "0.2.4"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
+tun = { version = "0.8.14", default-features = false, features = ["async"] }
+tun05 = { package = "tun", version = "0.5.5", features = ["async"] }
+udp-over-tcp = { git = "https://github.com/mullvad/udp-over-tcp", rev = "06e6438d3a2537786efde7185f5675ce5e38d45e" }
+uniffi = "0.31.2"
+vec1 = "1.12"
+webpki-roots = "1.0.4"
+wfp = "0.2.0"
+widestring = "1.2"
+windows = "0.62.2"
+windows-registry = "0.6.1"
+windows-result = "0.4.1"
+windows-sys = "0.61.2"
+winresource = "0.1.31"
+wmi = "0.18.1"
+# We cannot use zerocopy "0.8.32" or above due to https://github.com/google/zerocopy/issues/2880
+# TODO: Update the version when the issue is resolved
+zerocopy = "=0.8.31"
+zeroize = "1.8.2"
+
+[workspace.lints.clippy]
+allow_attributes = "warn"
+as_ptr_cast_mut = "warn"
+as_underscore = "warn"
+borrow_as_ptr = "warn"
+implicit_clone = "warn"
+undocumented_unsafe_blocks = "warn"
+unicode_not_nfc = "warn"
+unused_async = "deny"
+wildcard_dependencies = "deny"
+
+# Keep all lints in sync with `test/Cargo.toml`
+[workspace.lints.rust]
+absolute_paths_not_starting_with_crate = "deny"
+# Easy to read style and opinionated best practices
+explicit_outlives_requirements = "warn"
+macro_use_extern_crate = "deny"
+missing_abi = "deny"
+# Security
+non_ascii_idents = "forbid"
+# Deny old style Rust
+rust_2018_idioms = { level = "deny", priority = -1 }
+single_use_lifetimes = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = [
+  # The `class!` macro in `objc` uses an unknown feature. We rely on this in 'installer-downloader'.
+  # The unexpected cfg warning stems from https://github.com/SSheldon/rust-objc/issues/125
+  # We need to ignore this until cacao migrates to another objc implementation,
+  # or we use another `msg_send!` macro ourselves.
+  'cfg(feature, values("cargo-clippy"))',
+  # Warning silenced due to a bug in zerocopy:
+  # https://github.com/google/zerocopy/issues/2755
+  "cfg(zerocopy_derive_union_into_bytes)"
+] }
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+
+# Configuration for the helper tool https://crates.io/crates/cargo-shear
+[workspace.metadata.cargo-shear]
+# The way prost is only used by generated code makes it really hard for dependency
+# usage checkers to see that it's not unused
+ignored = ["prost"]
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true
+codegen-units = 1
+
+# Selectively optimize packages where we know it makes a difference
+[profile.release.package]
+aws-lc-sys.opt-level = 3
+gotatun.opt-level = 3
+mullvad-masque-proxy.opt-level = 3
+pqcrypto-hqc.opt-level = 3
+quinn.opt-level = 3
+quinn-proto.opt-level = 3
+quinn-udp.opt-level = 3
+shadowsocks.opt-level = 3
+shadowsocks-crypto.opt-level = 3
+talpid-types.opt-level = 3
+talpid-wireguard.opt-level = 3
+tunnel-obfuscation.opt-level = 3
+udp-over-tcp.opt-level = 3
+
+# Used by `ci/cargo-ci.sh` for every compiling CI job. No debugger ever attaches
+# in CI, so generating and linking debug info is just a cost.
+# Line tables are kept for better backtraces in failing CI tests.
+# Keep this in sync with the identical profile in `test/Cargo.toml`.
+[profile.ci]
+inherits = "dev"
+debug = "line-tables-only"
+# Incremental artifacts are large and never reused between CI runs.
+incremental = false
+
+# The installer-downloader is a standalone binary users download directly, so it is
+# optimized for size harder than the rest of the workspace. Used by
+# `installer-downloader/build.sh`. Profiles can only be set for the entire workspace,
+# which is why this lives here and not in `installer-downloader/Cargo.toml`.
+[profile.installer-downloader]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+
+[profile.release-debuginfo]
+inherits = "release"
+debug = true
+strip = false
+lto = "thin"
+# Back to the cargo default; this profile favours build speed.
+codegen-units = 16
