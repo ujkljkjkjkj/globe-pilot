@@ -115,6 +115,21 @@ async fn names_a_newer_mullvad_it_cannot_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn says_when_mullvad_is_not_installed() {
+    let hub = Hub::new(
+        crate::hub::ServiceEndpoint {
+            pipe: r"\\.\pipe\globe-pilot-test-not-installed".to_owned(),
+            trust: crate::pipe::PipeTrust::RequireAdminOwner,
+            windows_service: Some("GlobePilotTestNoSuchService"),
+        },
+        None,
+        |_| {},
+    );
+    tokio::spawn(Arc::clone(&hub).run());
+    wait_for(&hub, "not installed", |s| s.service.kind == "notInstalled").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn says_when_the_service_is_not_running() {
     let hub = Hub::new(
         crate::hub::ServiceEndpoint {
