@@ -396,6 +396,8 @@ pub struct MessageView {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Goes up with every change. Snapshots can arrive out of order; older ones must be ignored.
+    pub revision: u64,
     pub service: ServiceView,
     pub version: Option<String>,
     pub version_tested: bool,

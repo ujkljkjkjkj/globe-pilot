@@ -85,6 +85,8 @@ export interface ModesView {
 }
 
 export interface Snapshot {
+  /** Goes up with every change; snapshots can arrive out of order. */
+  revision: number;
   service: {
     kind: 'starting' | 'notInstalled' | 'notRunning' | 'untrusted' | 'unreachable' | 'incompatible' | 'ready';
     detail?: string | null;
@@ -130,6 +132,11 @@ export const api = {
 
 export function onSnapshot(handler: (snapshot: Snapshot) => void): Promise<UnlistenFn> {
   return listen<Snapshot>('snapshot', (event) => handler(event.payload));
+}
+
+/** The window was hidden to the tray (false) or shown again (true). */
+export function onWindowVisibility(handler: (visible: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>('window-visibility', (event) => handler(event.payload));
 }
 
 export function onCities(handler: (cities: City[]) => void): Promise<UnlistenFn> {

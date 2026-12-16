@@ -2,8 +2,8 @@
 // Copyright (C) Mullvad VPN AB. From the Mullvad VPN app (mullvadvpn-app,
 // desktop/packages/mullvad-vpn/src/renderer/lib/3dmap.ts), licensed GPL-3.0-or-later.
 // Changed for Globe Pilot: city dots, dragging, zoom, inertia, screen projection and colour
-// palettes (first in the Globe Pilot prototype, 2026); moved into Globe Pilot and logging
-// switched to the console on 2026-12-16.
+// palettes (first in the Globe Pilot prototype, 2026); moved into Globe Pilot, logging
+// switched to the console, and groups of cities drawn as solid discs on 2026-12-16.
 
 import { mat4, vec4 } from 'gl-matrix';
 
@@ -370,6 +370,8 @@ export interface GlobeDot {
   color: ColorRgba;
   // Diameter in CSS pixels, including the glow.
   size: number;
+  // A group of cities: drawn as a solid disc, so its count can be written on it.
+  group?: boolean;
 }
 
 // Floats per dot in the vertex buffer: position (3), color (4), size (1).
@@ -389,6 +391,7 @@ class CityDots {
 
     varying lowp vec4 vColor;
     varying lowp float vFade;
+    varying lowp float vGroup;
 
     void main(void) {
       vec4 viewPosition = uModelViewMatrix * vec4(aPosition * 1.003, 1.0);
@@ -396,8 +399,13 @@ class CityDots {
       float facing = dot(normal, normalize(-viewPosition.xyz));
 
       vColor = aColor;
-      vFade = smoothstep(0.0, 0.25, facing);
-      gl_PointSize = aSize * uPixelRatio;
+      // Groups come with a negative size.
+      vGroup = aSize < 0.0 ? 1.0 : 0.0;
+      // Towards the edge dots fade out (groups sooner, as they are bigger) and shrink a little,
+      // like everything else on the curved surface, so they don't pile up there.
+      vFade = mix(smoothstep(0.0, 0.25, facing), smoothstep(0.08, 0.4, facing), vGroup);
+      float shrink = mix(0.55, 1.0, smoothstep(0.0, 0.5, facing));
+      gl_PointSize = abs(aSize) * shrink * uPixelRatio;
       // Dots on the far side of the globe are moved outside of the view so they're never drawn.
       gl_Position = facing > 0.0 ? uProjectionMatrix * viewPosition : vec4(2.0, 2.0, 2.0, 1.0);
     }
@@ -408,16 +416,19 @@ class CityDots {
 
     varying lowp vec4 vColor;
     varying lowp float vFade;
+    varying lowp float vGroup;
 
     void main(void) {
       float distance = length(gl_PointCoord - vec2(0.5)) * 2.0;
       if (distance > 1.0) {
         discard;
       }
-      float core = 1.0 - smoothstep(0.24, 0.32, distance);
+      // A group's core is a large disc that its count is written on.
+      float edge = mix(0.24, 0.6, vGroup);
+      float core = 1.0 - smoothstep(edge, edge + 0.08, distance);
       float glow = 1.0 - smoothstep(0.0, 1.0, distance);
       float alpha = max(core, glow * glow * 0.7);
-      vec3 color = mix(vColor.rgb, vec3(1.0), core * 0.3);
+      vec3 color = mix(vColor.rgb, vec3(1.0), core * mix(0.3, 0.12, vGroup));
       gl_FragColor = vec4(color, alpha * vColor.a * vFade);
     }
   `;
@@ -453,7 +464,7 @@ class CityDots {
       const offset = i * dotStride;
       data.set(coordinateToPoint(dot.coordinate), offset);
       data.set(dot.color, offset + 3);
-      data[offset + 7] = dot.size;
+      data[offset + 7] = dot.group ? -dot.size : dot.size;
     });
 
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.buffer);

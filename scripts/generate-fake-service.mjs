@@ -8,13 +8,15 @@
 // Run after updating the copied Mullvad crates and building once:
 //   node scripts/generate-fake-service.mjs
 
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const root = fileURLToPath(new URL('..', import.meta.url));
 const buildDir = join(root, 'src-tauri', 'target', 'debug', 'build');
 
 function findGenerated() {
+  if (!existsSync(buildDir)) throw new Error('Build src-tauri once first (cd src-tauri; cargo build).');
   const candidates = [];
   for (const entry of readdirSync(buildDir)) {
     if (!entry.startsWith('mullvad-management-interface')) continue;

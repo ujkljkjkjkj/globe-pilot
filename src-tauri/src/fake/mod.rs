@@ -62,6 +62,9 @@ pub struct FakeState {
     pub connect_delay: Duration,
     /// Answers settings in a shape Globe Pilot can't read, like a much newer Mullvad might.
     pub unreadable_settings: bool,
+    /// The pipe is owned by the current user, not by the Administrators group, even when the
+    /// tests run as an administrator (as on GitHub's build machines).
+    pub pipe_owned_by_user: bool,
     /// Counts connection attempts, so an older attempt can't finish over a newer one.
     attempt: u64,
 }
@@ -69,6 +72,8 @@ pub struct FakeState {
 pub struct FakeDaemon {
     state: Mutex<FakeState>,
     events: broadcast::Sender<types::DaemonEvent>,
+    /// Set when the service stops: open event streams end, like with a real service.
+    stopped: tokio::sync::watch::Sender<bool>,
     /// Itself, for the timer that finishes connecting.
     me: Weak<FakeDaemon>,
 }
@@ -194,6 +199,7 @@ impl Default for FakeState {
             relay_history: Vec::new(),
             connect_delay: Duration::from_millis(200),
             unreadable_settings: false,
+            pipe_owned_by_user: false,
             attempt: 0,
         }
     }
@@ -226,6 +232,7 @@ impl FakeDaemon {
         Arc::new_cyclic(|me| Self {
             state: Mutex::new(state),
             events,
+            stopped: tokio::sync::watch::Sender::new(false),
             me: me.clone(),
         })
     }
@@ -239,6 +246,11 @@ impl FakeDaemon {
         change(&mut self.state().settings);
         self.emit_settings();
         self.after_settings_change();
+    }
+
+    /// Sends an event Globe Pilot can't read (one without content).
+    pub fn emit_unreadable_event(&self) {
+        let _ = self.events.send(types::DaemonEvent { event: None });
     }
 
     fn emit(&self, event: types::daemon_event::Event) {
@@ -406,7 +418,7 @@ impl Handlers for FakeDaemon {
 
     async fn events_listen(&self, _: Request<()>) -> Result<Response<Boxed<types::DaemonEvent>>, Status> {
         let receiver = self.events.subscribe();
-        let stream = tokio_stream_from(receiver);
+        let stream = tokio_stream_from(receiver, self.stopped.subscribe());
         Ok(Response::new(Box::pin(stream)))
     }
 
@@ -520,13 +532,18 @@ impl Handlers for FakeDaemon {
 
 fn tokio_stream_from(
     receiver: broadcast::Receiver<types::DaemonEvent>,
+    stopped: tokio::sync::watch::Receiver<bool>,
 ) -> impl futures::Stream<Item = Result<types::DaemonEvent, Status>> + Send + 'static {
-    futures::stream::unfold(receiver, |mut receiver| async move {
+    futures::stream::unfold((receiver, stopped), |(mut receiver, mut stopped)| async move {
         loop {
-            match receiver.recv().await {
-                Ok(event) => return Some((Ok(event), receiver)),
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return None,
+            let event = tokio::select! {
+                _ = stopped.wait_for(|stopped| *stopped) => None,
+                event = receiver.recv() => Some(event),
+            };
+            match event {
+                Some(Ok(event)) => return Some((Ok(event), (receiver, stopped))),
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Some(Err(broadcast::error::RecvError::Closed)) | None => return None,
             }
         }
     })
@@ -579,6 +596,7 @@ impl FakeService {
 
 impl Drop for FakeService {
     fn drop(&mut self) {
+        self.daemon.stopped.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -587,6 +605,99 @@ impl Drop for FakeService {
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// A security descriptor (in self-relative form, freed with LocalFree) that makes the current
+/// user the owner and lets everyone connect. Used so the owner check can be tested even when the
+/// tests run as an administrator, whose objects are otherwise owned by the Administrators group.
+struct UserOwned(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+
+// SAFETY: the descriptor is plain memory that is only read after creation.
+unsafe impl Send for UserOwned {}
+unsafe impl Sync for UserOwned {}
+
+impl UserOwned {
+    fn new() -> io::Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, HANDLE, LocalFree},
+            Security::{
+                Authorization::{
+                    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                    SDDL_REVISION_1,
+                },
+                GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            },
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+        // SAFETY: plain Win32 calls; every buffer is sized as Windows asks and freed below.
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut needed = 0u32;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+            let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            );
+            CloseHandle(token);
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let user = &*(buffer.as_ptr() as *const TOKEN_USER);
+            let mut sid_text: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut sid_text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(
+                sid_text,
+                (0..).take_while(|&i| *sid_text.add(i) != 0).count(),
+            ));
+            LocalFree(sid_text.cast());
+            let sddl: Vec<u16> = format!("O:{sid}D:(A;;GA;;;WD)")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut descriptor = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(descriptor))
+        }
+    }
+
+    fn create(&self, path: &str, first: bool) -> io::Result<NamedPipeServer> {
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        let mut attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: `attributes` points to a valid descriptor for the duration of the call.
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .create_with_security_attributes_raw(path, (&raw mut attributes).cast())
+        }
+    }
+}
+
+impl Drop for UserOwned {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { windows_sys::Win32::Foundation::LocalFree(self.0) };
+    }
+}
+
 /// Starts a fake service on a new private pipe.
 pub fn serve(state: FakeState) -> io::Result<FakeService> {
     let pipe = format!(
@@ -594,15 +705,24 @@ pub fn serve(state: FakeState) -> io::Result<FakeService> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
+    let owner = if state.pipe_owned_by_user {
+        Some(Arc::new(UserOwned::new()?))
+    } else {
+        None
+    };
+    let create = move |path: &str, first: bool| match &owner {
+        Some(owner) => owner.create(path, first),
+        None => ServerOptions::new().first_pipe_instance(first).create(path),
+    };
     let daemon = FakeDaemon::new(state);
 
-    let first = ServerOptions::new().first_pipe_instance(true).create(&pipe)?;
-    let incoming = futures::stream::unfold((first, pipe.clone()), |(server, path)| async move {
+    let first = create(&pipe, true)?;
+    let incoming = futures::stream::unfold((first, pipe.clone(), create), |(server, path, create)| async move {
         if let Err(error) = server.connect().await {
-            return Some((Err(error), (ServerOptions::new().create(&path).ok()?, path)));
+            return Some((Err(error), (create(&path, false).ok()?, path, create)));
         }
-        let next = ServerOptions::new().create(&path).ok()?;
-        Some((Ok::<_, io::Error>(PipeIo(server)), (next, path)))
+        let next = create(&path, false).ok()?;
+        Some((Ok::<_, io::Error>(PipeIo(server)), (next, path, create)))
     })
     .boxed();
 

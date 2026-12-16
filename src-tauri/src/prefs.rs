@@ -27,11 +27,20 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    /// Loads the saved preferences. A file that can't be read is kept next to it as
+    /// `prefs.json.unreadable` (so "Restore my old settings" data isn't silently lost), and
+    /// Globe Pilot starts with defaults.
     pub fn load(path: &Path) -> Prefs {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = std::fs::read(path) else {
+            return Prefs::default();
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(prefs) => prefs,
+            Err(_) => {
+                let _ = std::fs::rename(path, path.with_extension("json.unreadable"));
+                Prefs::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -67,6 +76,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(Prefs::load(&path), Prefs::default());
+        // The unreadable file is kept, not overwritten later.
+        assert_eq!(std::fs::read(path.with_extension("json.unreadable")).unwrap(), b"not json");
 
         let prefs = Prefs {
             streamer_mode: true,

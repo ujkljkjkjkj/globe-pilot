@@ -685,7 +685,8 @@ kbd {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  z-index: 3;
+  /* Below an open city card and the hover tooltip, which the user opened on purpose. */
+  z-index: 2;
   pointer-events: none;
 }
 
@@ -872,7 +873,7 @@ kbd {
   background: rgba(8, 15, 24, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.14);
   white-space: nowrap;
-  z-index: 2;
+  z-index: 3;
 }
 
 .tooltip-title,
@@ -965,20 +966,20 @@ kbd {
   background: rgba(255, 255, 255, 0.08);
 }
 
+/* The count written on a group's disc (the disc itself is drawn on the globe). */
 .globe-badge {
   position: absolute;
   left: 0;
   top: 0;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: rgba(8, 18, 28, 0.85);
-  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
-  font: 600 10px/16px 'Segoe UI', sans-serif;
-  text-align: center;
+  color: #06121d;
+  font: 700 11px/1 'Segoe UI', sans-serif;
+  letter-spacing: -0.2px;
   pointer-events: none;
   will-change: transform;
+}
+
+.globe-badge.hovered {
+  font-size: 14px;
 }
 
 .globe-pulse {
@@ -1000,12 +1001,39 @@ kbd {
   height: 44px;
   border-radius: 50%;
   border: 2px solid var(--green);
-  animation: pulse 2.4s ease-out 3;
   opacity: 0;
+}
+
+/* A steady ring marks the connected (or connecting, or failed) city in every mode's colours. */
+.globe-pulse::after {
+  content: '';
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--green);
+  box-sizing: border-box;
+}
+
+.globe-pulse[data-variant='connecting']::after {
+  border-color: var(--amber);
+}
+
+.globe-pulse[data-variant='error']::after {
+  border-color: var(--red);
+}
+
+.globe-pulse.play::before {
+  animation: pulse 2.4s ease-out 3;
 }
 
 .globe-pulse[data-variant='connecting']::before {
   border-color: var(--amber);
+}
+
+.globe-pulse.play[data-variant='connecting']::before {
   animation-iteration-count: infinite;
 }
 
@@ -1028,6 +1056,13 @@ kbd {
   50% {
     opacity: 0.4;
   }
+}
+
+/* The window is hidden to the tray: no animations running in the background. */
+:root[data-hidden] *,
+:root[data-hidden] *::before,
+:root[data-hidden] *::after {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

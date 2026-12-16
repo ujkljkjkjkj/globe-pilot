@@ -45,6 +45,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Services",
+  "Win32_System_Threading",
 ] }
 
 # Mullvad's own client crate and the crates it needs, copied unchanged from mullvadvpn-app tag

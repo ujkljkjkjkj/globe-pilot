@@ -2,12 +2,17 @@
 //
 // The bottom bar: streamer mode, and a small settings panel (screen capture, account, about).
 
+import { getVersion } from '@tauri-apps/api/app';
+
 import { api } from '../api';
 import { formatAccountNumber } from '../mask';
 import { type Context, sensitive } from './context';
 import { fill, h } from './dom';
 
 let settingsOpen = false;
+let appVersion = '';
+// The version from the app itself, so it can't go out of date here.
+void getVersion().then((version) => (appVersion = version)).catch(() => {});
 
 function settingsPanel(ctx: Context) {
   const snapshot = ctx.snapshot!;
@@ -51,7 +56,7 @@ function settingsPanel(ctx: Context) {
     h(
       'p',
       { class: 'muted small' },
-      'Globe Pilot 1.0.0, experimental. Unofficial: not affiliated with or endorsed by Mullvad VPN AB. If your safety depends on the VPN, use the official Mullvad VPN app.',
+      `Globe Pilot ${appVersion}, experimental. Unofficial: not affiliated with or endorsed by Mullvad VPN AB. If your safety depends on the VPN, use the official Mullvad VPN app.`,
     ),
   );
 }

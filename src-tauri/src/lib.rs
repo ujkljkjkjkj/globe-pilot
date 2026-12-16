@@ -34,6 +34,8 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     started: Instant,
     capture_hidden: Mutex<Option<bool>>,
+    /// The newest snapshot applied to the tray and window (snapshots can arrive out of order).
+    applied_revision: Mutex<u64>,
     /// Keeps the in-app fake service running (test builds only).
     #[cfg(feature = "fake-service")]
     _fake: Option<fake::FakeService>,
@@ -41,6 +43,8 @@ pub struct AppState {
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
+        // WebView2 doesn't tell the page when its window is hidden or shown, so the app does.
+        let _ = window.emit("window-visibility", true);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -55,28 +59,44 @@ fn main_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
         .unwrap_or(false)
 }
 
-/// What a snapshot changes outside the window: the tray and screen-capture protection.
-fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot) {
-    if let Some(tray) = app.try_state::<tray::Tray<R>>() {
-        tray.update(snapshot);
-    }
-    if let Some(state) = app.try_state::<AppState>() {
+/// What a snapshot changes outside the window's page: the tray and screen-capture protection.
+///
+/// Tray and window calls wait for the main thread, so they are made *on* the main thread, and
+/// this doesn't wait for them: no thread ever holds a lock while waiting for the main thread.
+/// Snapshots can be posted out of order; older ones are skipped.
+fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: Snapshot) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        {
+            let mut applied = state.applied_revision.lock().unwrap_or_else(|p| p.into_inner());
+            if snapshot.revision < *applied {
+                return;
+            }
+            *applied = snapshot.revision;
+        }
+        if let Some(tray) = handle.try_state::<tray::Tray<R>>() {
+            tray.update(&snapshot);
+        }
         let hide = snapshot.streamer.hide_from_capture;
-        let mut applied = state.capture_hidden.lock().unwrap_or_else(|p| p.into_inner());
-        if *applied != Some(hide) {
-            if let Some(window) = app.get_webview_window("main") {
+        let mut capture = state.capture_hidden.lock().unwrap_or_else(|p| p.into_inner());
+        if *capture != Some(hide) {
+            if let Some(window) = handle.get_webview_window("main") {
                 let _ = window.set_content_protected(hide);
             }
-            *applied = Some(hide);
+            *capture = Some(hide);
         }
-    }
+    });
 }
 
 fn on_hub_event<R: Runtime>(app: &AppHandle<R>, event: HubEvent) {
     match event {
         HubEvent::Snapshot(snapshot) => {
-            apply_snapshot(app, &snapshot);
+            // The page also skips snapshots older than one it already has.
             let _ = app.emit("snapshot", &snapshot);
+            apply_snapshot(app, snapshot);
         }
         HubEvent::Cities(cities) => {
             let _ = app.emit("cities", &cities);
@@ -271,13 +291,17 @@ pub fn run() {
                 hub: Arc::clone(&hub),
                 started,
                 capture_hidden: Mutex::new(None),
+                applied_revision: Mutex::new(0),
                 #[cfg(feature = "fake-service")]
                 _fake: fake,
             });
 
             let hotkey_works = app.global_shortcut().register(streamer_shortcut).is_ok();
             hub.set_hotkey_works(hotkey_works);
-            apply_snapshot(&handle, &hub.snapshot());
+            // The window starts hidden, so "hide from screen capture" is in place before it is
+            // ever shown. On the main thread (here) this runs right away.
+            apply_snapshot(&handle, hub.snapshot());
+            show_main_window(&handle);
 
             tauri::async_runtime::spawn(hub.run());
             Ok(())
@@ -287,6 +311,8 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                // So the page stops drawing and animating while it's in the tray.
+                let _ = window.emit("window-visibility", false);
             }
         })
         .invoke_handler(tauri::generate_handler![

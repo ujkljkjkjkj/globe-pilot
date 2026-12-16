@@ -5,8 +5,10 @@
 > **Experimental.** Globe Pilot is a hobby project. If your safety depends on your VPN, use the
 > official [Mullvad VPN](https://mullvad.net) app instead.
 
-![Screenshot of Globe Pilot (placeholder)](docs/screenshot.png)
-<!-- Placeholder: add a screenshot at docs/screenshot.png -->
+*Screenshot goes here.*
+<!-- Placeholder: add a screenshot, e.g. docs/screenshot.png, and show it with
+     ![Globe Pilot](docs/screenshot.png) -->
+
 
 ## What it does
 
@@ -33,10 +35,10 @@ settings.
 ## Install
 
 1. Install and log in to the official [Mullvad VPN](https://mullvad.net) app first.
-2. Download `Globe Pilot_1.0.0_x64-setup.exe` from the Releases page. If you want, check it
-   against the `.sha256` file next to it:
+2. Download `GlobePilot_1.0.0_x64-setup.exe` from the Releases page. If you want, compare its
+   checksum with the `.sha256` file next to it:
    ```powershell
-   Get-FileHash ".\Globe Pilot_1.0.0_x64-setup.exe" -Algorithm SHA256
+   Get-FileHash .\GlobePilot_1.0.0_x64-setup.exe -Algorithm SHA256
    ```
 3. Run it. It installs for your Windows user only and doesn't need administrator rights.
    - **Windows may warn about an unknown publisher** (“Windows protected your PC”), because the
@@ -69,7 +71,8 @@ them. Each mode remembers the server you pick for it on the globe.
 - **Browsing:** everything goes through the VPN.
 - **Ghost:** two servers in different countries, DAITA, and Lockdown mode. Globe Pilot explains
   Lockdown mode before turning it on the first time. It turns Lockdown mode on first when entering
-  Ghost, and off last when leaving.
+  Ghost, and off last when leaving. Pick an exit city on the globe first; the entry is chosen
+  automatically in another country with DAITA servers (you can pick another one on the globe).
 - **Restore my old settings** puts back the settings you had before you first used a mode.
 - If you change a setting by hand (here or in the official app), the mode shows as **Custom**.
 
@@ -101,7 +104,8 @@ To leave Ghost, use any of these:
 - It can't log in, create accounts or change Mullvad's other settings. Use the official app for
   that.
 - Streamer mode hides where *you* are connected (and who you are). It doesn't hide the cities you
-  look at on the globe, the search box or a city card you opened yourself.
+  look at on the globe, the search box or a city card you opened yourself. Turning it on moves the
+  globe away from your city.
 - “Hide this window from screen capture” uses Windows' capture protection. It doesn't work with
   every capture tool, and it doesn't hide your IP in other apps or on websites.
 - Notifications only appear while the window is hidden.
@@ -116,7 +120,7 @@ mini window.
 
 ## Building
 
-You need Windows, [Node.js](https://nodejs.org) 22 or newer, [Rust](https://rustup.rs) 1.97.1 or
+You need Windows, [Node.js](https://nodejs.org) 22.12 or newer, [Rust](https://rustup.rs) 1.97.1 or
 newer, Visual Studio Build Tools with “Desktop development with C++”, and
 [protoc](https://github.com/protocolbuffers/protobuf/releases) (set `PROTOC` to its path, or put it
 on `PATH`).
@@ -126,6 +130,7 @@ npm ci
 npm test                                   # window tests
 cd src-tauri; cargo test; cd ..            # backend tests, against a fake Mullvad service
 npx tauri build                            # installer in src-tauri\target\release\bundle\nsis
+node scripts\third-party-licenses.mjs      # after changing dependencies: refresh the licence list
 ```
 
 To try the window without touching your real VPN, run it against the built-in fake service:

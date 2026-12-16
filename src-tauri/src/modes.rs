@@ -128,11 +128,12 @@ pub fn daita_countries(relays: &RelayList) -> Vec<(String, usize)> {
         .countries
         .iter()
         .map(|country| {
+            // Only servers Mullvad picks for a whole country (`include_in_country`).
             let count = country
                 .cities
                 .iter()
                 .flat_map(|city| city.relays.iter())
-                .filter(|relay| relay.inner.active && relay.daita())
+                .filter(|relay| relay.inner.active && relay.daita() && relay.include_in_country)
                 .count();
             (country.code.clone(), count)
         })
@@ -158,8 +159,8 @@ pub fn pick_ghost_entry(
 }
 
 /// Ghost's entry for a given exit: the remembered one if it's in a different known country than
-/// the exit, otherwise a fresh pick, otherwise the current entry if that one is in a different
-/// country. `None` when no entry in another country can be found.
+/// the exit and has DAITA servers, otherwise a fresh pick, otherwise the current entry under the
+/// same conditions. `None` when no such entry can be found.
 pub fn ghost_entry_for(
     exit: &Location,
     remembered: Option<&LocationConstraint>,
@@ -167,8 +168,11 @@ pub fn ghost_entry_for(
     candidates: &[(String, usize)],
 ) -> Option<Location> {
     let exit_country = country_of(exit);
+    // With DAITA and multihop on, Mullvad needs a DAITA server as the entry.
+    let has_daita = |country: &str| candidates.iter().any(|(code, count)| code == country && *count > 0);
     let differs = |location: &Location| {
-        country_of(location).is_some_and(|country| Some(country) != exit_country)
+        country_of(location)
+            .is_some_and(|country| Some(country) != exit_country && has_daita(country))
     };
 
     if let Some(remembered) = remembered.map(|entry| Constraint::Only(entry.clone()))
@@ -331,9 +335,11 @@ pub fn plan_switch(current: &ModeSettings, target: &ModeSettings) -> Vec<Step> {
     });
 
     let multihop_on = target.multihop == Multihop::Always;
+    // The entry is part of the settings even with multihop off, so "Restore my old settings"
+    // puts it back too.
     let relays_changed = current.multihop != target.multihop
         || current.exit != target.exit
-        || (multihop_on && current.entry != target.entry);
+        || current.entry != target.entry;
     let relays = relays_changed.then(|| {
         step(
             if multihop_on {
@@ -442,14 +448,15 @@ fn turns_lockdown_off(change: &Change) -> bool {
     matches!(change, Change::LockdownMode(false))
 }
 
-/// Runs the steps in order. If one fails, the steps already done are undone in reverse order.
-/// Lockdown mode is never turned off while something else could not be put back, so a failure
-/// leaves the internet blocked rather than unprotected.
+/// Runs the steps in order. If one fails, it and the steps already done are undone in reverse
+/// order (the failed step may have taken effect halfway). Lockdown mode is never turned off while
+/// something else could not be put back, so a failure leaves the internet blocked rather than
+/// unprotected.
 pub async fn run_steps(steps: &[Step], api: &mut impl SettingsApi) -> Result<(), StepFailure> {
     for (index, current) in steps.iter().enumerate() {
         if let Err(error) = api.apply(&current.apply).await {
             let mut undo_failures = Vec::new();
-            for done in steps[..index].iter().rev() {
+            for done in steps[..=index].iter().rev() {
                 if turns_lockdown_off(&done.undo) && !undo_failures.is_empty() {
                     undo_failures.push(done.label.clone());
                     continue;
@@ -597,8 +604,11 @@ pub fn ghost_relays_for_exit(
     candidates: &[(String, usize)],
 ) -> Option<(Location, Location)> {
     let exit_country = country_of(new_exit);
-    // Keep the current entry when it is already in another known country.
-    if country_of(current_entry).is_some_and(|country| Some(country) != exit_country) {
+    let has_daita = |country: &str| candidates.iter().any(|(code, count)| code == country && *count > 0);
+    // Keep the current entry when it is already in another known country with DAITA servers.
+    if country_of(current_entry)
+        .is_some_and(|country| Some(country) != exit_country && has_daita(country))
+    {
         return Some((current_entry.clone(), new_exit.clone()));
     }
     let entry = pick_ghost_entry(candidates, exit_country)?;

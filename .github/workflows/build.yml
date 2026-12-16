@@ -20,8 +20,6 @@ env:
 jobs:
   build:
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -56,40 +54,61 @@ jobs:
       - name: Install window dependencies
         run: npm ci
 
+      - name: Type check
+        run: npm run typecheck
+
       - name: Window tests
-        run: |
-          npm run typecheck
-          npm test
+        run: npm test
 
       - name: Backend tests (against the fake Mullvad service)
         working-directory: src-tauri
         run: cargo test --locked
 
       - name: Build the installer
-        run: npx tauri build
-
-      - name: Checksum
-        id: checksum
         run: |
-          $installer = Get-ChildItem src-tauri\target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
-          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($installer.Name)" | Out-File "$($installer.FullName).sha256" -Encoding ascii -NoNewline
-          "installer=$($installer.FullName)" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "$hash  $($installer.Name)"
+          # An installer from an earlier version may come back with the cache.
+          if (Test-Path src-tauri/target/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/release/bundle }
+          npx tauri build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Name and checksum
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $built = "src-tauri/target/release/bundle/nsis/Globe Pilot_${version}_x64-setup.exe"
+          if (-not (Test-Path $built)) { throw "Installer not found: $built" }
+          # GitHub turns spaces in release file names into dots, which would break the checksum
+          # file, so the released installer gets a name without spaces.
+          $name = "GlobePilot_${version}_x64-setup.exe"
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item $built "release/$name"
+          $hash = (Get-FileHash "release/$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File "release/$name.sha256" -Encoding ascii -NoNewline
+          Write-Host "$hash  $name"
 
       - uses: actions/upload-artifact@v4
         with:
           name: globe-pilot-installer
-          path: |
-            src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/nsis/*-setup.exe.sha256
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # Only this job can write to the repository, and only to create the draft release.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: globe-pilot-installer
+          path: release
 
       - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $installer = "${{ steps.checksum.outputs.installer }}"
-          gh release create "${{ github.ref_name }}" --draft --title "Globe Pilot ${{ github.ref_name }}" `
-            --notes "Unofficial. Not affiliated with or endorsed by Mullvad VPN AB. Experimental: if your safety depends on your VPN, use the official Mullvad VPN app. Windows may warn about an unknown publisher because the installer isn't code-signed." `
-            "$installer" "$installer.sha256"
+          gh release create "$GITHUB_REF_NAME" --draft --title "Globe Pilot $GITHUB_REF_NAME" \
+            --notes "Unofficial. Not affiliated with or endorsed by Mullvad VPN AB. Experimental: if your safety depends on your VPN, use the official Mullvad VPN app. Windows may warn about an unknown publisher because the installer isn't code-signed." \
+            release/*

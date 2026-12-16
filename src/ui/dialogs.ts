@@ -10,9 +10,13 @@ const LABELS: Record<ModeName, string> = { gaming: 'Gaming', browsing: 'Browsing
 function ask(title: string, paragraphs: string[], confirm: string): Promise<boolean> {
   return new Promise((resolve) => {
     const previous = document.activeElement as HTMLElement | null;
+    const app = document.getElementById('app');
     const close = (answer: boolean) => {
+      document.removeEventListener('keydown', onKey, true);
+      if (app) app.inert = false;
       backdrop.remove();
-      previous?.focus();
+      // The button that opened the question may have been redrawn meanwhile.
+      if (previous?.isConnected) previous.focus();
       resolve(answer);
     };
     const confirmButton = h('button', { class: 'button primary', type: 'button', onclick: () => close(true) }, confirm);
@@ -25,14 +29,19 @@ function ask(title: string, paragraphs: string[], confirm: string): Promise<bool
       h('div', { class: 'dialog-actions' }, cancelButton, confirmButton),
     );
     const backdrop = h('div', { class: 'backdrop' }, dialog);
-    backdrop.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') close(false);
-      // Keep the focus inside the dialog.
-      if (event.key === 'Tab') {
+    // Keys are handled for the whole page while the question is open, wherever the focus is
+    // (e.g. after clicking its text), and the rest of the window can't be reached.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close(false);
+      } else if (event.key === 'Tab') {
         event.preventDefault();
         (document.activeElement === confirmButton ? cancelButton : confirmButton).focus();
       }
-    });
+    };
+    document.addEventListener('keydown', onKey, true);
+    if (app) app.inert = true;
     document.body.append(backdrop);
     cancelButton.focus();
   });
@@ -45,7 +54,7 @@ export function explainGhost(): Promise<boolean> {
     [
       'Ghost turns on Lockdown mode. While it is on, your internet is blocked whenever the VPN is off, even when Globe Pilot is closed and after the computer restarts.',
       'To undo it: switch to Gaming or Browsing (Lockdown mode goes back to how you had it), press “Restore my old settings”, or turn off Lockdown mode in the Mullvad VPN app (Settings → VPN settings → Lockdown mode).',
-      'Ghost also uses two servers in different countries and DAITA, which makes browsing slower.',
+      'Ghost also uses two servers in different countries and DAITA, which makes browsing slower, and it turns off local network sharing, so printers and other devices on your network can’t be reached while it’s on.',
     ],
     'Turn on Ghost',
   );

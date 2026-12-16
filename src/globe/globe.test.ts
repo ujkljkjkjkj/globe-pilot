@@ -24,6 +24,15 @@ describe('clusters', () => {
     expect(clusterSpread(group)).toBeLessThan(0.01);
   });
 
+  it('groups sooner where an item asks for a larger distance (near the globe edge)', () => {
+    const a = item('a', 0, 0, 2);
+    const b = item('b', 0, 2, 1);
+    const twoDegrees = (2 * Math.PI) / 180;
+    expect(clusterLocations([a, b], twoDegrees * 0.9)).toHaveLength(2);
+    // b sits near the edge and asks for a larger distance: they group.
+    expect(clusterLocations([a, b], (x) => (x.key === 'b' ? twoDegrees * 1.5 : twoDegrees * 0.9))).toHaveLength(1);
+  });
+
   it('works across the 180th meridian', () => {
     expect(angularDistance({ latitude: 0, longitude: 179.5 }, { latitude: 0, longitude: -179.5 })).toBeCloseTo((Math.PI / 180) * 1, 5);
     const clusters = clusterLocations([item('a', 0, 179.9), item('b', 0, -179.9)], 0.01);

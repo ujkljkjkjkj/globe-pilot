@@ -27,7 +27,7 @@ const ABOUT: Record<ModeName, { short: string; lines: string[] }> = {
     short: 'Maximum privacy',
     lines: [
       'Two servers in different countries, and DAITA to hide your traffic patterns.',
-      'Lockdown mode blocks the internet whenever the VPN is off. Slower.',
+      'Lockdown mode blocks the internet whenever the VPN is off, and local network sharing (printers, other PCs) is turned off. Slower.',
     ],
   },
 };
@@ -106,7 +106,8 @@ function gamingDetails(ctx: Context, snapshot: Snapshot) {
           games.map((game) =>
             h(
               'li',
-              { title: game.path },
+              // The full path can contain the Windows user name: not in streamer mode.
+              { title: snapshot.streamer.enabled ? undefined : game.path },
               h('span', null, game.name),
               h('button', { class: 'icon-button', type: 'button', 'aria-label': `Remove ${game.name}`, onclick: () => ctx.run(() => api.removeGame(game.path)) }, '✕'),
             ),

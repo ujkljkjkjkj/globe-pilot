@@ -146,11 +146,14 @@ async fn says_when_the_service_is_not_running() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refuses_a_pipe_that_administrators_do_not_own() {
-    let fake = serve(FakeState::default()).unwrap();
-    // The fake's pipe belongs to whoever runs the tests. When that is an administrator with full
-    // rights (as on GitHub's build machines) the pipe is admin-owned and there's nothing to refuse.
+    // Owned by the user running the tests, even when that user is an administrator.
+    let fake = serve(FakeState {
+        pipe_owned_by_user: true,
+        ..Default::default()
+    })
+    .unwrap();
     let probe = ClientOptions::new().open(&fake.pipe).unwrap();
-    let owned_by_admins = is_admin_owned(probe.as_raw_handle()).unwrap();
+    assert!(!is_admin_owned(probe.as_raw_handle()).unwrap());
     drop(probe);
 
     let strict = crate::hub::ServiceEndpoint {
@@ -158,11 +161,6 @@ async fn refuses_a_pipe_that_administrators_do_not_own() {
         ..fake.endpoint()
     };
     let result = crate::hub::connect(&strict).await;
-    if owned_by_admins {
-        eprintln!("Tests run as administrator: the refusal itself can't be shown here.");
-        assert!(result.is_ok());
-        return;
-    }
     assert!(matches!(result, Err(ConnectError::Pipe(PipeError::NotAdminOwned))));
 
     let hub = Hub::new(strict, None, |_| {});
@@ -222,7 +220,14 @@ async fn bug_fix_ghost_exit_in_the_entrys_country_moves_the_entry_first() {
         .await
         .unwrap();
 
-    let snapshot = wait_for(&hub, "Ghost active again", |s| s.modes.display == "active").await;
+    // Wait for the new exit itself: "active" was already true before the pick.
+    let exit_key = city.key.clone();
+    let snapshot = wait_for(&hub, "Ghost active with the new exit", |s| {
+        s.modes.display == "active"
+            && s.settings.as_ref().and_then(|x| x.exit.as_ref()).and_then(|e| e.city_key.as_deref())
+                == Some(exit_key.as_str())
+    })
+    .await;
     let settings = snapshot.settings.unwrap();
     assert_eq!(settings.exit.unwrap().country_code.as_deref(), Some(entry_country.as_str()));
     assert_ne!(settings.entry.unwrap().country_code.as_deref(), Some(entry_country.as_str()));
@@ -254,7 +259,12 @@ async fn bug_fix_ghost_repair_works_even_when_ghost_does_not_count_as_active() {
     wait_for(&hub, "custom", |s| s.modes.display == "custom").await;
 
     hub.select_city("se", "got", Role::Exit).await.unwrap();
-    let snapshot = wait_for(&hub, "Ghost active", |s| s.modes.display == "active").await;
+    let snapshot = wait_for(&hub, "Ghost active with Gothenburg", |s| {
+        s.modes.display == "active"
+            && s.settings.as_ref().and_then(|x| x.exit.as_ref()).and_then(|e| e.city_key.as_deref())
+                == Some("se/got")
+    })
+    .await;
     let settings = snapshot.settings.unwrap();
     assert_eq!(settings.exit.unwrap().city_key.as_deref(), Some("se/got"));
     assert_ne!(settings.entry.unwrap().country_code.as_deref(), Some("se"));
@@ -291,11 +301,68 @@ async fn bug_fix_daita_left_on_is_reported_not_hidden() {
     assert_eq!(hub.switch_mode(Mode::Ghost, false, true).await.unwrap(), SwitchAnswer::Failed);
     let message = hub.snapshot().message.unwrap();
     assert!(
-        message.text.contains("these are not as they were before: DAITA"),
+        message.text.contains("these are not as they were before: Lockdown mode, DAITA"),
         "{}",
         message.text
     );
-    assert!(fake.daemon.state().settings.tunnel_options.wireguard.daita);
+    let state = fake.daemon.state();
+    assert!(state.settings.tunnel_options.wireguard.daita);
+    // Something couldn't be put back, so the internet stays blocked rather than unprotected.
+    assert!(state.settings.lockdown_mode);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ghost_refuses_an_entry_city_without_daita_servers() {
+    let (_fake, hub) = start().await;
+    hub.switch_mode(Mode::Ghost, false, true).await.unwrap();
+    wait_for(&hub, "Ghost active", |s| s.modes.display == "active").await;
+    // Tokyo has no DAITA servers in the fake list; Mullvad couldn't connect through it.
+    let error = hub.select_city("jp", "tyo", Role::Entry).await.unwrap_err();
+    assert!(error.contains("no DAITA servers"), "{error}");
+    // Zurich has them.
+    hub.select_city("ch", "zrh", Role::Entry).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ghost_needs_a_known_exit_country() {
+    let (fake, hub) = start().await;
+    fake.daemon.change_settings(|settings| {
+        if let RelaySettings::Normal(c) = &mut settings.relay_settings {
+            c.location = Constraint::Any;
+        }
+    });
+    wait_for(&hub, "any exit", |s| {
+        s.settings.as_ref().and_then(|x| x.exit.as_ref()).is_some_and(|e| e.kind == "any")
+    })
+    .await;
+    let error = hub.switch_mode(Mode::Ghost, false, true).await.unwrap_err();
+    assert!(error.contains("known country"), "{error}");
+    assert!(settings_calls(&fake).is_empty(), "nothing was changed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn modes_are_unavailable_while_the_service_is_gone() {
+    let (fake, hub) = start().await;
+    hub.switch_mode(Mode::Browsing, false, false).await.unwrap();
+    wait_for(&hub, "Browsing active", |s| s.modes.display == "active").await;
+    drop(fake);
+    wait_for(&hub, "unavailable", |s| {
+        s.service.kind != "ready" && s.modes.display == "unavailable"
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_unreadable_event_does_not_drop_the_connection() {
+    let (fake, hub) = start().await;
+    let before = hub.snapshot().revision;
+    fake.daemon.emit_unreadable_event();
+    // The settings are read again instead, which publishes a newer snapshot.
+    wait_for(&hub, "a refresh", |s| s.revision > before).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(hub.snapshot().service.kind, "ready");
+    hub.connect_tunnel().await.unwrap();
+    wait_for(&hub, "connected", connected).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

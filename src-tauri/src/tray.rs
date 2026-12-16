@@ -77,6 +77,7 @@ fn status_text(snapshot: &Snapshot) -> String {
 pub struct Tray<R: Runtime> {
     icon: TrayIcon<R>,
     status: MenuItem<R>,
+    /// Only used on the main thread (see `apply_snapshot` in lib.rs).
     last: Mutex<Option<(Dot, String)>>,
 }
 
@@ -131,6 +132,19 @@ impl<R: Runtime> Tray<R> {
     }
 }
 
+/// Exits once no settings change is running, so a mode switch is never cut off halfway.
+fn exit_when_idle<R: Runtime>(app: &AppHandle<R>) {
+    let Some(hub) = app.try_state::<crate::AppState>().map(|state| state.hub.clone()) else {
+        app.exit(0);
+        return;
+    };
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        hub.wait_until_idle().await;
+        handle.exit(0);
+    });
+}
+
 /// Quits Globe Pilot. The VPN stays as it is; with Lockdown mode on, the user is told first.
 pub fn quit_app<R: Runtime>(app: &AppHandle<R>) {
     let lockdown = app
@@ -139,7 +153,7 @@ pub fn quit_app<R: Runtime>(app: &AppHandle<R>) {
         .and_then(|snapshot| snapshot.settings.map(|s| s.lockdown_mode))
         .unwrap_or(false);
     if !lockdown {
-        app.exit(0);
+        exit_when_idle(app);
         return;
     }
     let handle = app.clone();
@@ -158,7 +172,7 @@ pub fn quit_app<R: Runtime>(app: &AppHandle<R>) {
         ))
         .show(move |quit| {
             if quit {
-                handle.exit(0);
+                exit_when_idle(&handle);
             }
         });
 }

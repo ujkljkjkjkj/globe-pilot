@@ -6,7 +6,7 @@
 // only drawn while something changes), and the tooltip and card contents come from the caller.
 
 import GlMap, { ConnectionState, type Coordinate, type GlobeDot, type MapData, type ScreenPoint } from './3dmap';
-import { type Cluster, clusterLocations, clusterSpread } from './cluster';
+import { angularDistance, type Cluster, clusterLocations, clusterSpread } from './cluster';
 import type { GlobePalette } from './palette';
 import { PointerGesture } from './pointer-gesture';
 import type { City } from '../api';
@@ -35,10 +35,15 @@ export interface GlobeViewOptions {
   onFirstFrame?(): void;
 }
 
-// Dots closer to each other than this on screen (CSS pixels) are grouped into one.
-const CLUSTER_RADIUS_PX = 18;
-// The groups are recomputed when the zoom has changed by more than this fraction.
-const RECLUSTER_ZOOM_CHANGE = 0.03;
+// Dots closer to each other than this on screen (CSS pixels) are grouped into one. Big enough
+// that the discs of neighbouring groups don't touch.
+const CLUSTER_RADIUS_PX = 22;
+// The groups are recomputed when the height above the surface has changed by more than this
+// fraction, or the globe has turned more than this angle.
+const RECLUSTER_ZOOM_CHANGE = 0.08;
+const RECLUSTER_TURN_RADIANS = (4 * Math.PI) / 180;
+// Group counts are written only on groups facing the viewer at least this much (1 = straight on).
+const BADGE_MIN_FACING = 0.35;
 // A connection change doesn't move the camera if the user moved it this recently.
 const RECENT_INTERACTION_MS = 5_000;
 // Default view when nothing is known: Europe.
@@ -53,7 +58,8 @@ const DOT_COLORS: Record<DotState, GlobeDot['color']> = {
   connecting: [1.0, 0.78, 0.25, 1.0],
   error: [0.95, 0.3, 0.27, 1.0],
   selected: [0.92, 0.96, 1.0, 1.0],
-  entry: [0.72, 0.56, 1.0, 1.0],
+  // Pink, so it stands apart from Ghost's purple dots.
+  entry: [1.0, 0.5, 0.76, 1.0],
   active: [0.38, 0.8, 1.0, 0.95],
   inactive: [0.5, 0.56, 0.62, 0.3],
 };
@@ -94,8 +100,14 @@ export class GlobeView {
   private pulse: HTMLDivElement;
   private badgeLayer: HTMLDivElement;
   private badges = new Map<string, HTMLDivElement>();
+  private pulsedKey?: string;
+  /** Groups drawn as discs, i.e. the ones whose count is written on them. */
+  private discs = new Set<string>();
 
   private map?: GlMap;
+  private mapData?: MapData;
+  private paused = false;
+  private restoreAt?: Coordinate;
   private frame?: number;
   private firstFrameDone = false;
 
@@ -106,6 +118,7 @@ export class GlobeView {
 
   private clusters: Array<Cluster<GlobeCity>> = [];
   private clusterZoom?: number;
+  private clusterView?: Coordinate;
   private needsRecluster = true;
   private dotsDirty = true;
 
@@ -139,7 +152,25 @@ export class GlobeView {
     this.canvas.addEventListener('pointerleave', () => !this.gesture && this.setHover(undefined));
     this.canvas.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     this.canvas.addEventListener('keydown', (e) => this.onKeyDown(e));
+    // A graphics driver update or reset can take the drawing context away: rebuild the globe
+    // when it comes back, instead of staying black until restart.
+    this.canvas.addEventListener('webglcontextlost', (event) => {
+      event.preventDefault();
+      if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+      this.frame = undefined;
+      this.restoreAt = this.map?.getCoordinate();
+      this.map = undefined;
+    });
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      if (this.mapData) this.start(this.mapData, this.restoreAt);
+    });
     new ResizeObserver(() => this.resize()).observe(this.element);
+    // Moving the window to a screen with other scaling changes the pixel ratio but not the size.
+    const watchPixelRatio = () =>
+      window
+        .matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+        .addEventListener('change', () => (this.resize(), watchPixelRatio()), { once: true });
+    watchPixelRatio();
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         if (this.frame !== undefined) cancelAnimationFrame(this.frame);
@@ -158,6 +189,7 @@ export class GlobeView {
 
   /** Starts drawing once the map data has loaded. */
   public start(data: MapData, start?: Coordinate) {
+    this.mapData = data;
     const gl = this.canvas.getContext('webgl2', { antialias: true });
     if (!gl) throw new Error('This computer can’t draw the globe (WebGL 2 is not available).');
     this.resize(false);
@@ -196,6 +228,16 @@ export class GlobeView {
     this.palette = palette;
     this.map?.setPalette(palette);
     this.dotsDirty = true;
+    this.wake();
+  }
+
+  /** Shows the whole globe from a neutral spot, e.g. so streamer mode doesn't stay centred on
+   * the connected city. */
+  public showNeutralOverview() {
+    const map = this.map;
+    this.closeCard();
+    if (!map) return;
+    map.flyTo(DEFAULT_LOCATION, map.overviewZoom(), performance.now() / 1000, this.allowMotion);
     this.wake();
   }
 
@@ -309,8 +351,18 @@ export class GlobeView {
     }
   }
 
+  /** Stops drawing while the window is hidden to the tray, and catches up when it's shown. */
+  public setPaused(paused: boolean) {
+    this.paused = paused;
+    if (paused && this.frame !== undefined) {
+      cancelAnimationFrame(this.frame);
+      this.frame = undefined;
+    }
+    if (!paused) this.wake();
+  }
+
   private wake() {
-    if (this.frame === undefined && !document.hidden && this.map) {
+    if (this.frame === undefined && !document.hidden && !this.paused && this.map) {
       this.frame = requestAnimationFrame((time) => this.onFrame(time));
     }
   }
@@ -327,30 +379,56 @@ export class GlobeView {
       this.firstFrameDone = true;
       this.options.onFirstFrame?.();
     }
-    // Keep drawing only while the globe moves by itself.
+    // Keep drawing only while the globe moves by itself. When it comes to rest, regroup once more
+    // for exactly where it stopped.
     if (map.isMoving()) this.wake();
+    else if (this.clusterZoom !== map.getZoom() || this.clusterView?.latitude !== map.getCoordinate().latitude || this.clusterView?.longitude !== map.getCoordinate().longitude) {
+      this.needsRecluster = true;
+      this.wake();
+    }
   }
 
   private updateDots(map: GlMap) {
     const zoom = map.getZoom();
     const last = this.clusterZoom;
-    if (this.needsRecluster || last === undefined || Math.abs(zoom - last) / last > RECLUSTER_ZOOM_CHANGE) {
-      this.clusters = clusterLocations(this.cities, CLUSTER_RADIUS_PX * map.worldUnitsPerPixel());
+    const view = map.getCoordinate();
+    const turned = this.clusterView ? angularDistance(view, this.clusterView) > RECLUSTER_TURN_RADIANS : true;
+    // On-screen distances follow the height above the surface (zoom - 1), not the zoom itself.
+    const zoomed = last === undefined || Math.abs(zoom - last) / Math.max(last - 1, 0.0001) > RECLUSTER_ZOOM_CHANGE;
+    if (this.needsRecluster || zoomed || turned) {
+      // Near the edge the curve squeezes places together on screen, so they group sooner there.
+      const base = CLUSTER_RADIUS_PX * map.worldUnitsPerPixel();
+      this.clusters = clusterLocations(this.cities, (city) => base / Math.max(map.projectToScreen(city).facing, 0.3));
       this.clusterZoom = zoom;
+      this.clusterView = view;
       this.needsRecluster = false;
       this.dotsDirty = true;
-      if (this.hovered) this.hovered = this.clusters.find((c) => c.key === this.hovered?.key);
+      if (this.hovered) {
+        // The hovered group may have gained or lost cities: show its new list.
+        const before = this.hovered.members.map((c) => c.key).join();
+        this.hovered = this.clusters.find((c) => c.key === this.hovered?.key);
+        if (!this.hovered) this.tooltip.replaceChildren();
+        else if (this.hovered.members.map((c) => c.key).join() !== before) {
+          this.tooltip.replaceChildren(this.options.renderTooltip(this.hovered.members));
+        }
+      }
     }
     if (this.dotsDirty) {
       const accent = this.palette?.accent ?? [97, 204, 255];
       const accentColor: GlobeDot['color'] = [accent[0] / 255, accent[1] / 255, accent[2] / 255, 0.95];
+      // A group is drawn as a disc with its count only where the count can be shown; near the
+      // edge it looks like any other dot.
+      this.discs.clear();
       map.setDots(
         this.clusters.map((cluster) => {
           const state = clusterDotState(cluster, this.highlights);
+          const disc = cluster.members.length > 1 && map.projectToScreen(cluster).facing >= BADGE_MIN_FACING;
+          if (disc) this.discs.add(cluster.key);
           return {
             coordinate: cluster,
             color: state === 'active' ? accentColor : DOT_COLORS[state],
             size: dotSize(cluster, state, cluster.key === this.hovered?.key),
+            group: disc,
           };
         }),
       );
@@ -384,24 +462,37 @@ export class GlobeView {
 
     const pulseKey = this.highlights.connected ?? this.highlights.connecting ?? this.highlights.error;
     const pulseCluster = pulseKey ? this.clusters.find((c) => c.members.some((city) => city.key === pulseKey)) : undefined;
-    this.pulse.dataset.variant = this.highlights.connected ? 'connected' : this.highlights.connecting ? 'connecting' : 'error';
+    const variant = this.highlights.connected ? 'connected' : this.highlights.connecting ? 'connecting' : 'error';
+    if (pulseKey !== this.pulsedKey || variant !== this.pulse.dataset.variant) {
+      // Play the pulse again for every new connection, not only the first one.
+      this.pulsedKey = pulseKey;
+      this.pulse.dataset.variant = variant;
+      this.pulse.classList.remove('play');
+      void this.pulse.offsetWidth;
+      this.pulse.classList.add('play');
+    }
     place(this.pulse, pulseCluster && map.projectToScreen(pulseCluster), 0.1, (point) => [point.x, point.y]);
 
+    // The number of cities in a group, written on the group's disc. Only on groups that face the
+    // viewer: near the edge the discs shrink and fade, and numbers there would pile up.
     const used = new Set<string>();
     for (const cluster of this.clusters) {
-      if (cluster.members.length < 2) continue;
+      if (!this.discs.has(cluster.key)) continue;
       const point = map.projectToScreen(cluster);
-      if (point.facing < 0.15) continue;
+      // Between regroupings a disc can turn a little towards the edge: fade its count there.
+      if (point.facing < BADGE_MIN_FACING - 0.1) continue;
       let badge = this.badges.get(cluster.key);
       if (!badge) {
         badge = this.div('globe-badge');
+        badge.setAttribute('aria-hidden', 'true');
         this.badgeLayer.append(badge);
         this.badges.set(cluster.key, badge);
       }
       const text = String(cluster.members.length);
       if (badge.textContent !== text) badge.textContent = text;
-      badge.style.transform = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px) translate(-50%, -50%)`;
-      badge.style.opacity = String(clamp((point.facing - 0.15) * 4, 0, 1));
+      badge.style.transform = `translate(${point.x.toFixed(1)}px, ${point.y.toFixed(1)}px) translate(-50%, -50%)`;
+      badge.style.opacity = String(clamp((point.facing - (BADGE_MIN_FACING - 0.1)) / 0.1, 0, 1));
+      badge.classList.toggle('hovered', cluster.key === this.hovered?.key);
       used.add(cluster.key);
     }
     for (const [key, badge] of this.badges) {

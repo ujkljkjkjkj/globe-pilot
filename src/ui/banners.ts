@@ -8,9 +8,23 @@ import type { Context } from './context';
 import { h } from './dom';
 
 let versionWarningDismissed = false;
+let shownKey: string | undefined;
 
 export function renderBanners(ctx: Context, root: HTMLElement) {
   const snapshot = ctx.snapshot;
+  // Only rebuild when something shown changes, so screen readers don't announce alerts again.
+  const key = JSON.stringify([
+    snapshot?.service.kind,
+    snapshot?.lockdownBlocking,
+    snapshot?.versionTested,
+    snapshot?.version,
+    versionWarningDismissed,
+    snapshot?.account?.loggedIn,
+    snapshot?.account?.revoked,
+    snapshot?.message,
+  ]);
+  if (key === shownKey) return;
+  shownKey = key;
   const banners: HTMLElement[] = [];
   if (snapshot?.service.kind === 'ready') {
     if (snapshot.lockdownBlocking) {
@@ -49,7 +63,7 @@ export function renderBanners(ctx: Context, root: HTMLElement) {
             {
               class: 'icon-button',
               type: 'button',
-              'aria-label': 'Dismiss',
+              'aria-label': 'Dismiss the version warning',
               onclick: () => {
                 versionWarningDismissed = true;
                 ctx.render();
@@ -119,8 +133,13 @@ const SERVICE_TEXT: Record<string, { title: string; lines: string[] }> = {
   },
 };
 
+let noticeKey: string | undefined;
+
 export function renderServiceNotice(ctx: Context, root: HTMLElement) {
   const kind = ctx.snapshot?.service.kind ?? 'starting';
+  const key = `${kind}|${ctx.snapshot?.service.detail ?? ''}`;
+  if (key === noticeKey) return;
+  noticeKey = key;
   if (kind === 'ready') {
     root.hidden = true;
     root.replaceChildren();

@@ -14,11 +14,12 @@
       {
         "label": "main",
         "title": "Globe Pilot",
-        "width": 1120,
-        "height": 740,
+        "width": 1100,
+        "height": 640,
         "minWidth": 780,
         "minHeight": 540,
         "center": true,
+        "visible": false,
         "backgroundColor": "#070e16"
       }
     ],

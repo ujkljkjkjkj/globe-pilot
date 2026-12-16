@@ -534,10 +534,50 @@ mod bug_fix_daita_restore {
             .unwrap_err();
 
         assert!(fake.state().daita);
-        assert_eq!(failure.restored, Restored::Partly(vec!["DAITA"]));
+        // DAITA couldn't be put back, so Lockdown mode stays on too (blocked, not leaking), and
+        // the message names both.
+        assert!(fake.state().lockdown_mode);
+        assert!(!fake.calls.contains(&"lockdown:false".to_owned()));
+        assert_eq!(failure.restored, Restored::Partly(vec!["Lockdown mode", "DAITA"]));
         let message = failure_message("Ghost", &failure);
-        assert!(message.contains("these are not as they were before: DAITA"));
+        assert!(message.contains("these are not as they were before: Lockdown mode, DAITA"));
         assert!(!message.contains("as they were before."));
+    }
+
+    #[test]
+    fn restoring_puts_the_entry_back_even_without_multihop() {
+        let original = ModeSettings {
+            multihop: Multihop::Never,
+            entry: Constraint::Only(country("de")),
+            ..original()
+        };
+        let after_ghost = ModeSettings {
+            entry: Constraint::Only(country("se")),
+            ..original.clone()
+        };
+        let steps = plan_switch(&after_ghost, &original);
+        assert!(steps.iter().any(|step| matches!(
+            &step.apply,
+            Change::Relays { entry, .. } if *entry == Constraint::Only(country("de"))
+        )));
+    }
+
+    #[test]
+    fn ghost_never_uses_an_entry_country_without_daita_servers() {
+        // Germany has no online DAITA servers in `candidates()`.
+        let mut prefs = ModePrefs::default();
+        prefs.servers.insert(
+            Mode::Ghost,
+            ModeServers {
+                exit: None,
+                entry: Some(country("de")),
+            },
+        );
+        let ghost = target_settings(Mode::Ghost, &original(), &prefs, &candidates());
+        assert_ne!(country_of(&ghost.entry), Some("de"));
+        let entry = Constraint::Only(country("de"));
+        let (moved, _) = ghost_relays_for_exit(&city("us", "nyc"), &entry, &candidates()).unwrap();
+        assert_eq!(country_of(&moved), Some("se"));
     }
 
     #[tokio::test]

@@ -90,10 +90,16 @@ export function renderStatus(ctx: Context, root: HTMLElement) {
     h(
       'div',
       { class: 'status-actions' },
-      active || tunnel.state === 'disconnecting'
-        ? h('button', { class: 'button danger', type: 'button', onclick: () => ctx.run(api.disconnect) }, tunnel.state === 'connecting' ? 'Cancel' : 'Disconnect')
-        : h('button', { class: 'button primary', type: 'button', onclick: () => ctx.run(api.connect) }, 'Connect'),
-      tunnel.state === 'error' ? h('button', { class: 'button', type: 'button', onclick: () => ctx.run(api.reconnect) }, 'Try again') : null,
+      // In the error state Mullvad keeps trying (and usually blocks the internet): Disconnect is
+      // the way out, next to trying again.
+      tunnel.state === 'error'
+        ? [
+            h('button', { class: 'button primary', type: 'button', onclick: () => ctx.run(api.reconnect) }, 'Try again'),
+            h('button', { class: 'button danger', type: 'button', onclick: () => ctx.run(api.disconnect) }, 'Disconnect'),
+          ]
+        : active || tunnel.state === 'disconnecting'
+          ? h('button', { class: 'button danger', type: 'button', onclick: () => ctx.run(api.disconnect) }, tunnel.state === 'connecting' ? 'Cancel' : 'Disconnect')
+          : h('button', { class: 'button primary', type: 'button', onclick: () => ctx.run(api.connect) }, 'Connect'),
     ),
     streamer(ctx) ? h('div', { class: 'streamer-note' }, 'Streamer mode is on: location, servers, IP and account are hidden.') : null,
   );

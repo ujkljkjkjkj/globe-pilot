@@ -174,6 +174,7 @@ struct State {
     message: Option<MessageView>,
     hotkey_works: bool,
     last_tunnel_state: Option<&'static str>,
+    revision: u64,
 }
 
 pub struct Hub {
@@ -190,9 +191,25 @@ struct DaemonApi {
     client: MullvadProxyClient,
 }
 
+/// How long one call to the service may take before Globe Pilot gives up on it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const TIMED_OUT: &str = "the Mullvad service didn't answer in time";
+
+/// Runs a call to the service with a time limit, so a stuck service can't hold up every later
+/// change.
+async fn limited<T>(
+    call: impl Future<Output = Result<T, mullvad_management_interface::Error>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(CALL_TIMEOUT, call).await {
+        Ok(result) => result.map_err(rpc_error),
+        Err(_) => Err(TIMED_OUT.to_owned()),
+    }
+}
+
 impl SettingsApi for DaemonApi {
     async fn apply(&mut self, change: &Change) -> Result<(), String> {
         let client = &mut self.client;
+        limited(async {
         match change.clone() {
             Change::LockdownMode(value) => client.set_lockdown_mode(value).await,
             Change::AllowLan(value) => client.set_allow_lan(value).await,
@@ -206,9 +223,9 @@ impl SettingsApi for DaemonApi {
                 entry,
                 exit,
             } => {
-                let settings = client.get_settings().await.map_err(rpc_error)?;
+                let settings = client.get_settings().await?;
                 let RelaySettings::Normal(mut constraints) = settings.relay_settings else {
-                    return Err("a custom server is set in the Mullvad app".to_owned());
+                    return Ok(Err(CUSTOM_SERVER.to_owned()));
                 };
                 constraints.location = exit;
                 constraints.wireguard_constraints.multihop = multihop;
@@ -218,15 +235,18 @@ impl SettingsApi for DaemonApi {
                     .await
             }
         }
-        .map_err(rpc_error)
+        .map(Ok)
+        })
+        .await?
     }
 
     async fn read(&mut self) -> Result<ModeSettings, String> {
-        let settings = self.client.get_settings().await.map_err(rpc_error)?;
-        ModeSettings::from_settings(&settings)
-            .ok_or_else(|| "a custom server is set in the Mullvad app".to_owned())
+        let settings = limited(self.client.get_settings()).await?;
+        ModeSettings::from_settings(&settings).ok_or_else(|| CUSTOM_SERVER.to_owned())
     }
 }
+
+const CUSTOM_SERVER: &str = "a custom server is set in the Mullvad app";
 
 fn city_location(country: &str, city: &str) -> modes::Location {
     Constraint::Only(LocationConstraint::Location(
@@ -272,6 +292,8 @@ fn modes_view(state: &State) -> view::ModesView {
     let current = state.settings.as_ref().and_then(ModeSettings::from_settings);
     let games_through_vpn = state.prefs.modes.games_through_vpn;
     let connected = matches!(state.tunnel, Some(TunnelState::Connected { .. }));
+    // Without a working connection the cached settings may be out of date: show nothing as on.
+    let current = current.filter(|_| state.status == Status::Ready);
     let (display, mode) = match (&current, state.switching, state.confirming) {
         (None, _, _) => ("unavailable", None),
         (Some(_), Some(to), _) => ("switching", to),
@@ -319,6 +341,7 @@ fn build_snapshot(state: &State) -> Snapshot {
     };
     let ready = state.status == Status::Ready;
     Snapshot {
+        revision: state.revision,
         service: view::ServiceView { kind, detail },
         version: state.version.clone(),
         version_tested: state
@@ -411,6 +434,7 @@ impl Hub {
     fn publish(&self) {
         let (snapshot, notify) = {
             let mut state = self.lock();
+            state.revision += 1;
             settle_confirming(&mut state);
             let snapshot = build_snapshot(&state);
             let notify = tunnel_notification(&mut state, &snapshot);
@@ -531,7 +555,7 @@ impl Hub {
         {
             let mut state = self.lock();
             state.client = Some(client);
-            state.version = Some(version);
+            state.version = Some(version.clone());
             state.settings = Some(settings);
             state.tunnel = Some(tunnel);
             state.relays = Some(relays);
@@ -543,18 +567,35 @@ impl Hub {
 
         while let Some(event) = events.next().await {
             let mut cities_changed = false;
+            let event = match event {
+                Ok(event) => event,
+                // The connection itself failed.
+                Err(error @ mullvad_management_interface::Error::Rpc(_)) => return unreachable(error),
+                // One event couldn't be read (e.g. a kind a newer Mullvad added). Read what
+                // matters again instead of dropping the connection.
+                Err(_) => match self.refresh(&mut reader).await {
+                    Ok(()) => {
+                        self.publish();
+                        continue;
+                    }
+                    Err(error) => return Status::Incompatible(format!(
+                        "Mullvad {version} sent an update this Globe Pilot can't read ({error}). \
+                         It was tested with Mullvad {}.",
+                        TESTED_VERSIONS.join(", ")
+                    )),
+                },
+            };
             {
                 let mut state = self.lock();
                 match event {
-                    Ok(DaemonEvent::TunnelState(tunnel)) => state.tunnel = Some(tunnel),
-                    Ok(DaemonEvent::Settings(settings)) => state.settings = Some(settings),
-                    Ok(DaemonEvent::RelayList(relays)) => {
+                    DaemonEvent::TunnelState(tunnel) => state.tunnel = Some(tunnel),
+                    DaemonEvent::Settings(settings) => state.settings = Some(settings),
+                    DaemonEvent::RelayList(relays) => {
                         state.relays = Some(relays);
                         cities_changed = true;
                     }
-                    Ok(DaemonEvent::Device(event)) => state.device = Some(event.new_state),
-                    Ok(_) => continue,
-                    Err(error) => return unreachable(error),
+                    DaemonEvent::Device(event) => state.device = Some(event.new_state),
+                    _ => continue,
                 }
             }
             if cities_changed {
@@ -563,6 +604,37 @@ impl Hub {
             self.publish();
         }
         Status::Unreachable("The Mullvad service closed the connection.".to_owned())
+    }
+
+    /// Reads the settings, the connection and the device again.
+    async fn refresh(&self, client: &mut MullvadProxyClient) -> Result<(), String> {
+        let settings = limited(client.get_settings()).await?;
+        let tunnel = limited(client.get_tunnel_state()).await?;
+        let device = limited(client.get_device()).await.ok();
+        let mut state = self.lock();
+        state.settings = Some(settings);
+        state.tunnel = Some(tunnel);
+        if device.is_some() {
+            state.device = device;
+        }
+        Ok(())
+    }
+
+    /// The settings straight from the service, for planning a change: the copy kept from events
+    /// can lag behind a change that was just made. `None` with a custom server.
+    async fn fresh_mode_settings(
+        &self,
+        client: &mut MullvadProxyClient,
+    ) -> Result<Option<ModeSettings>, String> {
+        let settings = limited(client.get_settings()).await?;
+        let current = ModeSettings::from_settings(&settings);
+        self.lock().settings = Some(settings);
+        Ok(current)
+    }
+
+    /// Waits until no settings change is running (e.g. before quitting).
+    pub async fn wait_until_idle(&self) {
+        drop(self.busy.lock().await);
     }
 
     pub async fn connect_tunnel(&self) -> Result<(), String> {
@@ -613,16 +685,25 @@ impl Hub {
     /// Picks a server city on the globe, as the exit or (with multihop) the entry.
     pub async fn select_city(&self, country: &str, city: &str, role: Role) -> Result<(), String> {
         let _busy = self.busy.try_lock().map_err(|_| BUSY.to_owned())?;
-        let client = self.client()?;
-        let (current, candidates, chosen) = {
+        let mut client = self.client()?;
+        let current = self
+            .fresh_mode_settings(&mut client)
+            .await?
+            .ok_or("A custom server is set in the Mullvad app, so servers can't be picked here.")?;
+        let (candidates, chosen, city_daita) = {
             let state = self.lock();
-            let current = state
-                .settings
-                .as_ref()
-                .and_then(ModeSettings::from_settings)
-                .ok_or("A custom server is set in the Mullvad app, so servers can't be picked here.")?;
             let candidates = state.relays.as_ref().map(daita_countries).unwrap_or_default();
-            (current, candidates, state.prefs.active_mode)
+            let city_daita = state.relays.as_ref().map_or(0, |relays| {
+                relays
+                    .countries
+                    .iter()
+                    .filter(|c| c.code == country)
+                    .flat_map(|c| c.cities.iter().filter(|c| c.code == city))
+                    .flat_map(|c| c.relays.iter())
+                    .filter(|relay| relay.inner.active && relay.daita())
+                    .count()
+            });
+            (candidates, state.prefs.active_mode, city_daita)
         };
         let picked = city_location(country, city);
         let in_ghost = chosen == Some(Mode::Ghost) && current.multihop == Multihop::Always;
@@ -639,11 +720,20 @@ impl Hub {
             Role::Exit => (current.entry.clone(), picked),
             Role::Entry => {
                 if current.multihop != Multihop::Always {
-                    return Err("Multihop is off, so there is no entry server to pick.".to_owned());
+                    return Err("An entry server can only be picked when multihop is set to \
+                                “Always”, as in Ghost."
+                        .to_owned());
                 }
                 if in_ghost && country_of(&current.exit) == Some(country) {
                     return Err("In Ghost the entry server must be in another country than the \
                                 exit server."
+                        .to_owned());
+                }
+                // With DAITA on, Mullvad can only use a DAITA server as the entry; any other
+                // entry wouldn't connect (and Lockdown mode would block the internet).
+                if in_ghost && city_daita == 0 {
+                    return Err("This city has no DAITA servers online, so Ghost can't use it as \
+                                the entry. Pick another city."
                         .to_owned());
                 }
                 (picked, current.exit.clone())
@@ -683,14 +773,13 @@ impl Hub {
         confirm_ghost: bool,
     ) -> Result<SwitchAnswer, String> {
         let _busy = self.busy.try_lock().map_err(|_| BUSY.to_owned())?;
-        let client = self.client()?;
-        let (current, candidates, mut mode_prefs, before_ghost) = {
-            let mut state = self.lock();
-            let current = state
-                .settings
-                .as_ref()
-                .and_then(ModeSettings::from_settings)
-                .ok_or("A custom server is set in the Mullvad app, so the modes can't be used.")?;
+        let mut client = self.client()?;
+        let current = self
+            .fresh_mode_settings(&mut client)
+            .await?
+            .ok_or("A custom server is set in the Mullvad app, so the modes can't be used.")?;
+        let (candidates, mut mode_prefs, before_ghost) = {
+            let state = self.lock();
 
             if current.dns.state == DnsState::Custom && !confirm_custom_dns {
                 return Ok(SwitchAnswer::ConfirmCustomDns {
@@ -716,7 +805,34 @@ impl Hub {
             } else {
                 state.prefs.modes.before_ghost
             };
-            // Save the user's own settings before the first switch.
+            let candidates = state.relays.as_ref().map(daita_countries).unwrap_or_default();
+            (candidates, state.prefs.modes.clone(), before_ghost)
+        };
+
+        mode_prefs.before_ghost = before_ghost;
+        let target = target_settings(mode, &current, &mode_prefs, &candidates);
+        if mode == Mode::Ghost {
+            // Two servers in different countries can only be guaranteed with a known exit
+            // country (not "any server" or a custom list).
+            let problem = if country_of(&target.exit).is_none() {
+                Some("Ghost needs an exit server in a known country. Pick a city on the globe \
+                      first, then turn on Ghost.")
+            } else if country_of(&target.entry).is_none()
+                || country_of(&target.entry) == country_of(&target.exit)
+            {
+                Some("Ghost needs servers in two different countries, but no second country \
+                      with DAITA servers was found.")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(problem.to_owned());
+            }
+        }
+
+        // Save the user's own settings before the first switch, and remember Ghost's choices.
+        {
+            let mut state = self.lock();
             if state.prefs.original.is_none() {
                 let version = state.version.clone();
                 state.prefs.set_original(&current, version.as_deref());
@@ -727,26 +843,12 @@ impl Hub {
             self.save_prefs(&state);
             state.switching = Some(Some(mode));
             state.message = None;
-            let candidates = state.relays.as_ref().map(daita_countries).unwrap_or_default();
-            (current, candidates, state.prefs.modes.clone(), before_ghost)
-        };
-        self.publish();
-
-        mode_prefs.before_ghost = before_ghost;
-        let target = target_settings(mode, &current, &mode_prefs, &candidates);
-        if mode == Mode::Ghost
-            && (country_of(&target.entry).is_none()
-                || country_of(&target.entry) == country_of(&target.exit))
-        {
-            self.lock().switching = None;
-            self.publish();
-            return Err("Ghost needs servers in two different countries, but no second country \
-                        with DAITA servers was found."
-                .to_owned());
         }
+        self.publish();
 
         let mut api = DaemonApi { client };
         let result = modes::switch_settings(&current, &target, &mut api).await;
+        let started = Instant::now();
 
         let answer = {
             let mut state = self.lock();
@@ -761,7 +863,7 @@ impl Hub {
                         servers.entry = target.entry.clone().option();
                     }
                     self.save_prefs(&state);
-                    state.confirming = Some((mode, Instant::now()));
+                    state.confirming = Some((mode, started));
                     SwitchAnswer::Done
                 }
                 Err(failure) => {
@@ -780,7 +882,7 @@ impl Hub {
         self.publish();
 
         if answer == SwitchAnswer::Done {
-            self.watch_confirmation(mode);
+            self.watch_confirmation(mode, started);
             // A mode is meant to protect the connection, so connect if not already.
             if self.connect_if_disconnected() {
                 let _ = api.client.connect_tunnel().await;
@@ -790,20 +892,24 @@ impl Hub {
     }
 
     /// Gives up waiting for a switched mode to connect after a while, and says so.
-    fn watch_confirmation(self: &Arc<Self>, mode: Mode) {
+    fn watch_confirmation(self: &Arc<Self>, mode: Mode, started: Instant) {
         let hub = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(CONFIRM_TIMEOUT).await;
             let timed_out = {
                 let mut state = hub.lock();
-                let timed_out = matches!(state.confirming, Some((m, _)) if m == mode);
+                // Only this switch's wait, not a later switch to the same mode.
+                let timed_out = state.confirming == Some((mode, started));
                 if timed_out {
                     state.confirming = None;
-                    state.message = error(format!(
-                        "The {} settings are in place, but the VPN didn't finish connecting. \
-                         Check the status at the top of the window.",
-                        mode.label()
-                    ));
+                    if state.message.is_none() {
+                        state.message = error(format!(
+                            "The {} settings are in place, but the VPN isn't connected the way {} \
+                             needs yet. Check the status at the top of the window.",
+                            mode.label(),
+                            mode.label()
+                        ));
+                    }
                 }
                 timed_out
             };
@@ -816,14 +922,13 @@ impl Hub {
     /// Puts back the settings from before the first mode switch.
     pub async fn restore_original(&self) -> Result<(), String> {
         let _busy = self.busy.try_lock().map_err(|_| BUSY.to_owned())?;
-        let client = self.client()?;
-        let (current, original) = {
+        let mut client = self.client()?;
+        let current = self
+            .fresh_mode_settings(&mut client)
+            .await?
+            .ok_or("A custom server is set in the Mullvad app.")?;
+        let original = {
             let mut state = self.lock();
-            let current = state
-                .settings
-                .as_ref()
-                .and_then(ModeSettings::from_settings)
-                .ok_or("A custom server is set in the Mullvad app.")?;
             let original = match state.prefs.original_settings() {
                 Some(Ok(original)) => original,
                 Some(Err(())) => {
@@ -835,7 +940,7 @@ impl Hub {
             };
             state.switching = Some(None);
             state.message = None;
-            (current, original)
+            original
         };
         self.publish();
 
@@ -863,23 +968,32 @@ impl Hub {
     }
 
     pub async fn set_games_through_vpn(&self, value: bool) -> Result<(), String> {
-        let gaming = {
-            let mut state = self.lock();
-            state.prefs.modes.games_through_vpn = value;
-            self.save_prefs(&state);
-            state.prefs.active_mode == Some(Mode::Gaming)
+        // Wait for a running switch (it may be switching to Gaming with the old choice).
+        let _busy = self.busy.lock().await;
+        let gaming = self.lock().prefs.active_mode == Some(Mode::Gaming);
+        let result = if gaming {
+            match self.client() {
+                Ok(mut client) => limited(client.set_split_tunnel_state(!value)).await,
+                Err(reason) => Err(reason),
+            }
+        } else {
+            Ok(())
         };
-        if gaming {
-            let _busy = self.busy.lock().await;
-            let result = self
-                .client()?
-                .set_split_tunnel_state(!value)
-                .await
-                .map_err(rpc_error);
-            self.lock().message = match &result {
-                Ok(()) => info(RESTART_GAMES),
-                Err(reason) => error(format!("Couldn't change split tunneling: {reason}")),
-            };
+        {
+            // The choice is only kept when it could be applied, so the switch shows the truth.
+            let mut state = self.lock();
+            match &result {
+                Ok(()) => {
+                    state.prefs.modes.games_through_vpn = value;
+                    self.save_prefs(&state);
+                    if gaming && has_games(&state) {
+                        state.message = info(RESTART_GAMES);
+                    }
+                }
+                Err(reason) => {
+                    state.message = error(format!("Couldn't change split tunneling: {reason}"));
+                }
+            }
         }
         self.publish();
         Ok(())
@@ -935,6 +1049,13 @@ impl Hub {
 
 const BUSY: &str = "Globe Pilot is already changing settings. Try again in a moment.";
 
+fn has_games(state: &State) -> bool {
+    state
+        .settings
+        .as_ref()
+        .is_some_and(|settings| !settings.split_tunnel.apps.is_empty())
+}
+
 /// A switched mode is confirmed once its settings are in place and the VPN is connected.
 fn settle_confirming(state: &mut State) {
     let Some((mode, _)) = state.confirming else {
@@ -949,7 +1070,7 @@ fn settle_confirming(state: &mut State) {
         && (mode != Mode::Ghost || ghost_servers_apart(state))
     {
         state.confirming = None;
-        if mode == Mode::Gaming && !state.prefs.modes.games_through_vpn {
+        if mode == Mode::Gaming && !state.prefs.modes.games_through_vpn && has_games(state) {
             state.message = info(RESTART_GAMES);
         }
     }

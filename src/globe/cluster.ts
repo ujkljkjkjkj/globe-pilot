@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From the Globe Pilot prototype (a fork of the Mullvad VPN app), 2026. Unchanged except the
-// import path (2026-12-16).
+// From the Globe Pilot prototype (a fork of the Mullvad VPN app), 2026. Changed 2026-12-16: the
+// import path, and per-item grouping distances.
 
 import type { Coordinate } from './3dmap';
 
@@ -48,27 +48,29 @@ function centerOf(items: ReadonlyArray<ClusterItem>): Coordinate {
   };
 }
 
-// Groups items that are closer to each other than `thresholdRadians`. The heaviest items are
-// placed first and everything within the threshold of them joins their group. The grouping
-// only depends on the threshold (i.e. the zoom level), not on how the globe is rotated, so the
-// dots don't jump around while spinning.
+// Groups items that are closer to each other than the threshold (in radians). The heaviest items
+// are placed first and everything within the threshold of them joins their group. The threshold
+// may differ per item (the larger of the two counts), e.g. larger near the globe's edge where the
+// curve squeezes places together on screen. Changed 2026-12-16: per-item thresholds.
 export function clusterLocations<T extends ClusterItem>(
   items: ReadonlyArray<T>,
-  thresholdRadians: number,
+  threshold: number | ((item: T) => number),
 ): Array<Cluster<T>> {
+  const thresholdOf = typeof threshold === 'number' ? () => threshold : threshold;
   const sorted = [...items].sort((a, b) => b.weight - a.weight || a.key.localeCompare(b.key));
-  const groups: Array<{ seed: T; members: T[] }> = [];
+  const groups: Array<{ seed: T; seedThreshold: number; members: T[] }> = [];
 
   for (const item of sorted) {
-    const group =
-      thresholdRadians > 0
-        ? groups.find(({ seed }) => angularDistance(seed, item) <= thresholdRadians)
-        : undefined;
+    const itemThreshold = thresholdOf(item);
+    const group = groups.find(({ seed, seedThreshold }) => {
+      const limit = Math.max(seedThreshold, itemThreshold);
+      return limit > 0 && angularDistance(seed, item) <= limit;
+    });
 
     if (group) {
       group.members.push(item);
     } else {
-      groups.push({ seed: item, members: [item] });
+      groups.push({ seed: item, seedThreshold: itemThreshold, members: [item] });
     }
   }
 

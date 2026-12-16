@@ -83,14 +83,22 @@ function cityCard(ctx: Context, city: City, close: () => void): Node {
         { class: 'button primary', type: 'button', disabled: !ready || !online, onclick: () => pick('exit') },
         multihop ? 'Use as exit' : 'Connect here',
       ),
-      multihop
+      // In streamer mode Ghost's entry isn't offered here: a button disabled only in the exit's
+      // country would show viewers where that is.
+      multihop && !(inGhost && streamer(ctx))
         ? h(
             'button',
             {
               class: 'button',
               type: 'button',
-              disabled: !ready || !online || (inGhost && sameCountryAsExit),
-              title: inGhost && sameCountryAsExit ? 'In Ghost the entry must be in another country than the exit.' : undefined,
+              disabled: !ready || !online || (inGhost && (sameCountryAsExit || city.daitaServers === 0)),
+              title: !inGhost
+                ? undefined
+                : sameCountryAsExit
+                  ? 'In Ghost the entry must be in another country than the exit.'
+                  : city.daitaServers === 0
+                    ? 'No DAITA servers online here, and Ghost’s entry needs one.'
+                    : undefined,
               onclick: () => pick('entry'),
             },
             'Use as entry',

@@ -4,7 +4,7 @@
 
 import './styles.css';
 
-import { api, type City, onCities, onSnapshot, type Snapshot } from './api';
+import { api, type City, onCities, onSnapshot, onWindowVisibility, type Snapshot } from './api';
 import { ConnectionState, GlobeView, type Highlights, loadMapData } from './globe/globe-view';
 import { paletteFor, rgb } from './globe/palette';
 import { Reveals } from './mask';
@@ -87,13 +87,40 @@ function updateGlobe(snapshot: Snapshot | undefined) {
   globe.refreshCard();
 }
 
+/** Identifies a control across redraws, so keyboard focus can be put back on its new copy. */
+function focusKey(element: Element | null): string | undefined {
+  if (!(element instanceof HTMLElement) || element === document.body) return undefined;
+  const region = element.closest('#status, #modes, #footer, #banners, #service, .globe-card');
+  if (!region) return undefined;
+  const label =
+    element.getAttribute('aria-label') ??
+    element.dataset.mode ??
+    (element instanceof HTMLInputElement ? `${element.type}:${element.closest('label')?.textContent ?? ''}` : element.textContent?.trim());
+  return `${region.id || region.className}|${element.tagName}|${label}`;
+}
+
+function restoreFocus(key: string | undefined) {
+  if (!key || (document.activeElement && document.activeElement !== document.body)) return;
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '#status *, #modes *, #footer *, #banners *, #service *, .globe-card *',
+  );
+  for (const candidate of candidates) {
+    if (focusKey(candidate) === key) {
+      candidate.focus({ preventScroll: true });
+      return;
+    }
+  }
+}
+
 function render() {
+  const focused = focusKey(document.activeElement);
   renderServiceNotice(ctx, $('service'));
   renderBanners(ctx, $('banners'));
   renderStatus(ctx, $('status'));
   renderModes(ctx, $('modes'));
   renderFooter(ctx, $('footer'));
   updateGlobe(ctx.snapshot);
+  restoreFocus(focused);
 }
 
 function setCities(cities: City[]) {
@@ -121,19 +148,39 @@ async function main() {
   });
   $('globe-host').append(globe.element);
 
+  // Events from the backend always win over the first answers below, which may be older.
+  let snapshotEventSeen = false;
+  let citiesEventSeen = false;
   await onSnapshot((snapshot) => {
-    const streamerTurnedOn = snapshot.streamer.enabled && !ctx.snapshot?.streamer.enabled;
-    if (streamerTurnedOn) ctx.reveals.clear();
+    // Older than what is shown already: skip it.
+    if (ctx.snapshot && snapshot.revision < ctx.snapshot.revision) return;
+    snapshotEventSeen = true;
+    const streamerTurnedOn = snapshot.streamer.enabled && ctx.snapshot !== undefined && !ctx.snapshot.streamer.enabled;
+    if (streamerTurnedOn) {
+      ctx.reveals.clear();
+      // Don't stay centred on the connected city.
+      globe?.showNeutralOverview();
+    }
     ctx.snapshot = snapshot;
     render();
   });
-  await onCities(setCities);
+  await onWindowVisibility((visible) => {
+    // Nothing is drawn or animated while the window sits in the tray.
+    document.documentElement.toggleAttribute('data-hidden', !visible);
+    globe?.setPaused(!visible);
+  });
+  await onCities((cities) => {
+    citiesEventSeen = true;
+    setCities(cities);
+  });
 
-  const [snapshot, cities, mapData] = await Promise.all([api.snapshot(), api.cities(), loadMapData()]);
-  ctx.snapshot = snapshot;
-  setCities(cities);
+  const mapData = loadMapData();
+  const [snapshot, cities] = await Promise.all([api.snapshot(), api.cities()]);
+  if (!snapshotEventSeen || snapshot.revision > (ctx.snapshot?.revision ?? -1)) ctx.snapshot = snapshot;
+  if (!citiesEventSeen) setCities(cities);
+  render();
   try {
-    globe.start(mapData, startCoordinate(snapshot, cities));
+    globe.start(await mapData, startCoordinate(ctx.snapshot, ctx.cities));
   } catch (error) {
     showError(error instanceof Error ? error.message : String(error));
   }
@@ -141,11 +188,15 @@ async function main() {
 
   document.addEventListener('keydown', (event) => {
     const target = event.target as HTMLElement;
-    const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    const typing =
+      target.tagName === 'TEXTAREA' ||
+      (target instanceof HTMLInputElement && !['checkbox', 'radio', 'button'].includes(target.type));
+    // A question is open: it handles its own keys.
+    if (document.querySelector('.backdrop')) return;
     if (event.key === '/' && !typing) {
       event.preventDefault();
       document.querySelector<HTMLInputElement>('.search-input')?.focus();
-    } else if (event.key === 'Escape' && !typing && !document.querySelector('.backdrop')) {
+    } else if (event.key === 'Escape' && !typing) {
       if (globe?.isCardOpen) globe.closeCard();
       else closeSettings(ctx);
     }
